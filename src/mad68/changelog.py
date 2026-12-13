@@ -4,7 +4,7 @@ Two halves.
 
 Parsing. CHANGELOG.md ships inside the build (packaging/mad68.spec) and sits at
 the repository root in a checkout, so resource_dir() finds it either way. Each
-release is a `## <version> — <date>` heading followed by optional `### section`
+release is a `## <version> - <date>` heading followed by optional `### section`
 headings and `- ` bullets. Bullets keep their inline markdown (**bold** and
 `code`), which the page renders after escaping everything else.
 
@@ -38,7 +38,7 @@ from .version import APP_VERSION
 CHANGELOG_NAME = "CHANGELOG.md"
 STATE_NAME = "whatsnew.json"
 
-_RELEASE = re.compile(r"^##\s+v?(\d+(?:\.\d+)*)\s*(?:[—–-]\s*(.*?))?\s*$")
+_RELEASE = re.compile(r"^##\s+v?(\d+(?:\.\d+)*)\s*(?:[-\u2013\u2014]\s*(.*?))?\s*$")
 _SECTION = re.compile(r"^###\s+(.*?)\s*$")
 _BULLET = re.compile(r"^\s*[-*]\s+(.*)$")
 

@@ -5,9 +5,9 @@ What changed in each OpenMAD release.
 The app shows the entries newer than the version you updated from, once, the
 first time it starts after an update. The same text becomes the GitHub release
 notes. Write entries for the people using the app, newest version first, as
-`## <version> — <date>` followed by `### <section>` headings and `- ` bullets.
+`## <version> - <date>` followed by `### <section>` headings and `- ` bullets.
 
-## 1.2.0 — 2026-12-13
+## 1.2.0 - 2026-12-13
 
 ### More keyboards
 - OpenMAD now knows **all 54 keyboards** on the DuckBread controller, up from 25. New: MAD60 HE RGB V2, MAD60 Pro and MAD68 Pro revisions, MAD60/68 Light, MAD60 HE V2 RGB and Ultra, MAD68 HE V2 RGB and Ultra, Z60 and Z68 revisions, FIRE68 Ultra Limited, NANO68 and NANO68 Pro, and the second MAD Smart.
@@ -34,23 +34,23 @@ notes. Write entries for the people using the app, newest version first, as
 - The Expand tab in Change Key Setting: mouse keys, transparent, Win/Mac Fn, Mission Control and Launchpad, and the keyboard's own toggles (Swap WASD, Win/Mac mode, Win lock, 6-key rollover). NANO68 owners also get the side-light keys.
 - The app now carries its name, publisher and version in its file details, which helps Windows recognise it.
 
-## 1.1.4 — 2026-08-10
+## 1.1.4 - 2026-08-10
 
 ### Fixes
 - Simpler installation, and the last in-app updater bug fixed.
 
-## 1.1.3 — 2026-08-10
+## 1.1.3 - 2026-08-10
 
 ### Keyboards
 - Writing enabled on the MAD60 HE, confirmed by an owner's board report.
 
-## 1.1.2 — 2026-08-10
+## 1.1.2 - 2026-08-10
 
 ### Fixes
 - MAD60 HE: settings now read correctly.
 - In-app updater fixes.
 
-## 1.1.1 — 2026-08-09
+## 1.1.1 - 2026-08-09
 
 ### New
 - Keyboards and firmware OpenMAD has not been tested on open read-only, so nothing is written until the board is confirmed.
@@ -59,7 +59,7 @@ notes. Write entries for the people using the app, newest version first, as
 ### Fixes
 - In-app updater fixes.
 
-## 1.1.0 — 2026-08-08
+## 1.1.0 - 2026-08-08
 
 ### New
 - First OpenMAD release.

@@ -843,7 +843,7 @@ def _diagnostic_issue_url(report: dict) -> str:
     body = (
         f"Board: **{name}**\n"
         f"VID:PID: `{dev.get('vendor_id')}:{dev.get('product_id')}`\n"
-        f"In registry: {dev.get('in_registry')}  ·  Verified: {dev.get('verified')}\n"
+        f"In registry: {dev.get('in_registry')}, verified: {dev.get('verified')}\n"
         f"Matrix: {dev.get('rows')} x {dev.get('cols')}, {dev.get('layers')} layers\n"
         f"Protocol version: **{fw.get('protocol_version')}** "
         f"(driver built against {report.get('driver_known_protocol')})\n"
@@ -2540,7 +2540,7 @@ function showWhatsNew(d,manual){
       +`<ul>${s.items.map(i=>`<li>${wnInline(i)}</li>`).join("")}</ul>`).join("")}
     </section>`).join("");
   const sub=manual?"Recent changes"
-    :(d.from?`Updated from ${wnEsc(d.from)}`:"Updated")+(!multi&&top.date?` · ${wnEsc(top.date)}`:"");
+    :(d.from?`Updated from ${wnEsc(d.from)}`:"Updated")+(!multi&&top.date?` (${wnEsc(top.date)})`:"");
   host.innerHTML=`<div class="wn-back" role="dialog" aria-modal="true" aria-labelledby="wn-title">
     <div class="wn-box">
       <div class="wn-head"><div class="wn-eyebrow">What's new</div>
@@ -2752,7 +2752,7 @@ async function check() {
       note.textContent = d.verified_board
         ? "Raw HID config interface found on usage page 0xff60."
         : (d.known_board
-            ? "Recognised, but not yet confirmed on this model — settings are "
+            ? "Recognised, but not yet confirmed on this model, so settings are "
               + "read-only until it is. See Other Settings to help verify it."
             : "This board is not in the supported list. It shares the vendor's "
               + "config interface, so it opens read-only.");
@@ -3198,8 +3198,8 @@ function docTriggers(doc){
 let akK1=null, akK2=null;
 function showAkPicks(){
   const a=document.querySelector("#ak-k1"), b=document.querySelector("#ak-k2");
-  if(a)a.textContent=akK1===null?"—":(keyLabel(akK1)||"?");
-  if(b)b.textContent=akK2===null?"—":(keyLabel(akK2)||"?");
+  if(a)a.textContent=akK1===null?"-":(keyLabel(akK1)||"?");
+  if(b)b.textContent=akK2===null?"-":(keyLabel(akK2)||"?");
 }
 
 /* Per-profile tabs. "Macro Setting" is deliberately absent: the 16 macro
@@ -3387,10 +3387,10 @@ const SYSTEM_KEYS=[
   ["⇦","Browser Back",0xB6],    ["⇨","Browser Forward",0xB7],
   ["⊙","Browser Stop",0xB8],    ["↻","Refresh",0xB9],
   ["⚑","Favourites",0xBA],      ["☼+","Screen brightness +",0xBD],
-  ["☼−","Screen brightness −",0xBE],
+  ["☼-","Screen brightness -",0xBE],
   ["⏮","Previous Track",0xAC],  ["⏭","Next Track",0xAB],
   ["Mute","Mute",0xA8],           ["▶","Volume +",0xA9],
-  ["◀","Volume −",0xAA],   ["⏹","Stop",0xAD],
+  ["◀","Volume -",0xAA],   ["⏹","Stop",0xAD],
   ["⏯","Play / Pause",0xAE],    ["⏩","Fast Forward",0xBB],
   ["⏪","Rewind",0xBC],          ["⏏","Eject",0xB0],
   ["⏻","Power",0xA5],           ["☾","Sleep",0xA6],
@@ -3405,20 +3405,20 @@ const SYSTEM_KEYS=[
 const RGB_KEYS=[
   ["RGB","RGB lighting on / off",0x7820],
   ["Mode+","Next RGB mode",0x7821],
-  ["Mode−","Previous RGB mode",0x7822],
+  ["Mode-","Previous RGB mode",0x7822],
   ["Hue+","RGB hue +",0x7823],
-  ["Hue−","RGB hue −",0x7824],
+  ["Hue-","RGB hue -",0x7824],
   ["Bri+","RGB brightness +",0x7827],
-  ["Bri−","RGB brightness −",0x7828],
+  ["Bri-","RGB brightness -",0x7828],
   ["Spd+","RGB effect speed +",0x7829],
-  ["Spd−","RGB effect speed −",0x782A],
+  ["Spd-","RGB effect speed -",0x782A],
 ];
 /* Offered by the stock UI for the NANO68 boards only. */
 const SIDE_KEYS=[
-  ["◐+","Side light brightness +",0x7E1A], ["◐−","Side light brightness −",0x7E1B],
-  ["»+","Side light speed +",0x7E1C],      ["»−","Side light speed −",0x7E1D],
-  ["▸+","Next side light mode",0x7E1E],    ["▸−","Previous side light mode",0x7E1F],
-  ["●+","Next side light colour",0x7E20],  ["●−","Previous side light colour",0x7E21],
+  ["◐+","Side light brightness +",0x7E1A], ["◐-","Side light brightness -",0x7E1B],
+  ["»+","Side light speed +",0x7E1C],      ["»-","Side light speed -",0x7E1D],
+  ["▸+","Next side light mode",0x7E1E],    ["▸-","Previous side light mode",0x7E1F],
+  ["●+","Next side light colour",0x7E20],  ["●-","Previous side light colour",0x7E21],
 ];
 /* The stock UI's Expand list (`Wt`): layer keys, mouse keys, the two macOS
    keys and the firmware's own toggles (`Tu.kbAndUser = 0x7E`). */
@@ -3442,7 +3442,7 @@ const EXPAND_KEYS=[
 const LEGACY_RGB=new Set([0x7800,0x7801,0x7802,0x7803,0x7804,0x7807,0x7808,0x7809,0x780A]);
 /* Named for display only, never offered: saturation is QMK's but the stock UI
    leaves it out. */
-const EXTRA_NAMES={0x7825:["Sat+","RGB saturation +"],0x7826:["Sat−","RGB saturation −"]};
+const EXTRA_NAMES={0x7825:["Sat+","RGB saturation +"],0x7826:["Sat-","RGB saturation -"]};
 const isNano=()=>/NANO\s*68/i.test((config&&config.board)||"");
 
 const hexToObj=h=>({r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),
@@ -3560,7 +3560,7 @@ const SWATCHES=["#e91e8c","#ef4d92","#f4695f","#f57c1f","#f0a51e","#f5d020",
    was dead. With an empty list the map body never executed, so it looked
    intermittent rather than broken. */
 const AK_LABEL={
-  RS:"Rappy Snappy", OKS:"OKS", NONE:"—",
+  RS:"Rappy Snappy", OKS:"OKS", NONE:"-",
   SOCD:"Last input priority", SOCD_KEY1:"Key 1 priority",
   SOCD_KEY2:"Key 2 priority", SOCD_BALANCE:"Neutral"};
 
@@ -4035,7 +4035,7 @@ function pageHTML(){
              Array.from({length:16},(_,i)=>
                `<div class="pk icon" data-kc="${0x7700+i}"
                   title="Macro M${i+1}${(config.macros?.[i]||[]).length
-                    ?" — "+(config.macros[i].length)+" step(s)":" — empty"}"
+                    ?": "+(config.macros[i].length)+" step(s)":": empty"}"
                   >M${i+1}</div>`).join("")}
            </div>
            <div class="sub center" style="margin-top:12px">
@@ -4070,7 +4070,7 @@ function pageHTML(){
               <b style="width:60px">Mode</b>
               <div class="modes" style="flex:1">${EFFECTS.map(([n,e,c,s])=>
                 `<button data-eff="${n}" class="${(li.effect||0)===n?"on":""}"
-                  title="effect ${n}${c?" · uses colour":" · generates its own colours"}${s?" · animated":" · static"}"
+                  title="effect ${n}${c?", uses colour":", generates its own colours"}${s?", animated":", static"}"
                   >${n}. ${e}</button>`).join("")}</div></div>
             <div class="row" style="margin-top:12px">
               <b style="width:60px">Effect #</b>
@@ -4081,7 +4081,7 @@ function pageHTML(){
                 table, so the list above is complete.</span></div>
             <div class="row" style="margin-top:6px">
               <b style="width:60px"></b>
-              <span class="sub">${cur?`<b>${curName}</b> — ${useCol?"uses the colour below":"generates its own colours, so the colour picker is ignored"}, ${useSpd?"animated":"static (no speed)"}.`:"Unknown effect number."}</span></div>
+              <span class="sub">${cur?`<b>${curName}</b>: ${useCol?"uses the colour below":"generates its own colours, so the colour picker is ignored"}, ${useSpd?"animated":"static (no speed)"}.`:"Unknown effect number."}</span></div>
             <div class="warn" style="margin-top:20px">
               Above 60% the board may draw enough power to become unstable.</div>
             <div class="row" style="margin-top:8px">
@@ -4147,7 +4147,7 @@ function pageHTML(){
                 :(editDoc.rapid_trigger?.default??{});
     const perf=editDoc.performance||{};
     const stepper=(id,v)=>`<div class="stepper">
-      <button data-step="${id}" data-d="-1">&minus;</button>
+      <button data-step="${id}" data-d="-1">-</button>
       <input type="number" id="${id}" step="0.05" min="0.05" max="3.40" value="${v}">
       <span class="unit">mm</span><button data-step="${id}" data-d="1">+</button></div>`;
 
@@ -4164,7 +4164,7 @@ function pageHTML(){
               <div class="fill" id="g-fill" style="height:0%"></div>
               <div class="mark" id="g-act" style="top:0"><span>trigger</span></div>
               <div class="mark rel" id="g-rel" style="top:0"><span>reset</span></div>
-              <div class="readout" id="g-mm">—</div></div>
+              <div class="readout" id="g-mm">-</div></div>
             <div><span class="state-pill" id="g-state">idle</span>
               <div class="sub" style="margin-top:10px">press the key<br>to watch it move</div></div>
           </div>
@@ -4212,7 +4212,7 @@ function pageHTML(){
         <div class="sub" style="margin-top:12px">Between the two, press every key
           fully down and let it return, so the firmware sees each switch's range.</div>
         <div class="row" style="margin-top:22px">
-          <span class="pill">calibrated keys: ${latest?latest.calibrated:"—"} / ${populated().length}</span></div>
+          <span class="pill">calibrated keys: ${latest?latest.calibrated:"-"} / ${populated().length}</span></div>
       </div>`;
     } else {
       const item=(id,name,desc,on)=>`<div class="toggle-item">
@@ -4240,7 +4240,7 @@ function pageHTML(){
     }
 
     return `${sel.size?"":`<div class="center"><div class="notice">
-        <b>!</b> Select the keys below that you want to modify — with none selected,
+        <b>!</b> Select the keys below that you want to modify. With none selected,
         changes apply to every key.</div></div>`}
       <div class="boardwrap">${boardHTML("perf")}${selbarHTML()}</div>
       <div class="subtabs">${["Travel","Calibration","Performance"].map(s=>
@@ -4268,7 +4268,7 @@ function pageHTML(){
         <span style="padding:0 8px">+</span>
         <span class="kc">${kn(a.key2_row,a.key2_col)}</span>
         <span class="dir" style="font-size:12px">${AK_LABEL[a.mode]||a.mode}</span>
-        <span class="ms">${(a.rs_apc_lv/100).toFixed(2)}mm${a.rt_sw?" · quick":""}</span>
+        <span class="ms">${(a.rs_apc_lv/100).toFixed(2)}mm${a.rt_sw?", quick":""}</span>
         <span class="del" data-akopen="${a.index}">&#9998;</span>
         <span class="del" data-akdel="${a.index}">&times;</span></div>`).join("");
     } else if(akSub==="Hold/Click (MT)"){
@@ -4283,7 +4283,7 @@ function pageHTML(){
       list=dkss.map(d2=>`<div class="mstep">
         <span class="grip">#${d2.index}</span>
         ${(d2.actions||[]).map(a=>`<span class="kc" style="margin-right:6px">
-          ${a.keycode?kcName(a.keycode):"—"}</span>`).join("")}
+          ${a.keycode?kcName(a.keycode):"-"}</span>`).join("")}
         <span class="del" data-dksopen="${d2.index}">&#9998;</span>
         <span class="del" data-dksdel="${d2.index}">&times;</span></div>`).join("");
     }
@@ -4361,7 +4361,7 @@ function pageHTML(){
       <div id="ap-fields" class="${isDefault?"dim":""}" style="margin-top:18px">
         <div class="row">
           <select id="ap-proc" style="min-width:320px" ${off}>
-            <option value="">— running programs —</option></select>
+            <option value="">Pick a running program</option></select>
           <button id="ap-refresh" ${off}>Refresh</button>
           <button id="ap-browse" ${off}>Browse for .exe…</button></div>
 
@@ -4398,7 +4398,7 @@ function pageHTML(){
     return `<div class="center">${boardHTML("keys")}</div>
       <div class="panel" style="max-width:760px;margin:22px auto 0">
         <div class="row" style="padding:14px 0;border-bottom:1px solid var(--panel-brd)">
-          <div><b>${config.board||"Keyboard"} &middot; protocol version ${config.protocol_version}</b>
+          <div><b>${config.board||"Keyboard"} , protocol version ${config.protocol_version}</b>
             <div class="sub">${config.rows||"?"} &times; ${config.cols||"?"} matrix,
               ${config.total_keys||"?"} keys. Flashing is not implemented here;
               the official configurator does it.</div></div>
@@ -4513,8 +4513,8 @@ function advEditorHTML(){
         <div>
           <div class="edtype">Type: Sappy Tnappy (SOCD)</div>
           <div class="blurb">SOCD (Simultaneous Opposing Cardinal Directions) decides
-            what to do when two opposing direction keys are held at once — for
-            example left and right — so the pair never fights itself.</div>
+            what to do when two opposing direction keys are held at once (for
+            example left and right), so the pair never fights itself.</div>
           <div class="keypair">
             <div><div class="klabel">Key1</div>${keyBox(e.key1,"key1",akSlot==="key1")}</div>
             <div><div class="klabel">Key2</div>${keyBox(e.key2,"key2",akSlot==="key2")}</div>
@@ -4845,7 +4845,7 @@ function wirePage(root){
         <div class="sub" style="margin-top:8px">
           The LEDs are not colour-balanced, so the colour you ask for and the
           one you see differ. Pick a test colour and drag until the board
-          matches it — it updates live.</div>
+          matches it. It updates live.</div>
         <div class="row" style="margin:16px 0 10px">
           <span class="lab">Test colour</span>
           ${["#ff0000","#ff00ff","#ffff00","#ffffff","#00ff00","#0000ff",
@@ -4963,7 +4963,7 @@ function wirePage(root){
       if(prompt("Calibration can degrade the board if interrupted.\\n"+
         "Type CALIBRATE to start:")!=="CALIBRATE"){toast("cancelled");return;}
       await post("/api/calibrate",{action:"start",confirm:"CALIBRATE"});
-      toast("calibration started — press every key fully, then Finish");});
+      toast("calibration started: press every key fully, then Finish");});
     on("cal-finish",async()=>{
       await post("/api/calibrate",{action:"finish",confirm:"CALIBRATE"});
       toast("calibration finished");});
@@ -5068,7 +5068,7 @@ function wirePage(root){
       :JSON.parse(JSON.stringify((config.macros||[])[macroSel]||[]));
     drawSteps();
     on("mrec",()=>{recording=!recording;recLast=performance.now();
-      toast(recording?"recording — type now, click Stop when done":"recording stopped");
+      toast(recording?"recording: type now, click Stop when done":"recording stopped");
       draw();});
     on("mclear",()=>{macroSteps=[];drawSteps();});
     on("me-add",()=>{
@@ -5103,10 +5103,10 @@ function wirePage(root){
     // `return`, which would also skip any wiring added after this one.
     if(!isDefault){
       const fill=async()=>{const s2=el("ap-proc");
-        s2.innerHTML=`<option value="">— running programs —</option>`;
+        s2.innerHTML=`<option value="">Pick a running program</option>`;
         try{const j=await(await fetch("/api/processes")).json();
           for(const p of j.processes||[]){const o=document.createElement("option");
-            o.value=p.exe;o.textContent=`${p.exe}  —  ${(p.title||"").slice(0,40)}`;
+            o.value=p.exe;o.textContent=`${p.exe}${p.title?" ("+String(p.title).slice(0,40)+")":""}`;
             s2.appendChild(o);}}catch(e){}};
       fill();
       const rows=()=>[...root.querySelectorAll(".aprow")];
@@ -5183,13 +5183,13 @@ function wirePage(root){
       toast(r.saved?`exported ${editing}`:"export cancelled");});
     on("reset-keys",async()=>{
       if(!confirm("Restore the key bindings to factory defaults?"))return;
-      toast("not wired to a command yet — use Restore factory settings",true);});
+      toast("not wired to a command yet. Use Restore factory settings",true);});
     on("factory",async()=>{
       if(!confirm("Restore factory settings?\\n\\nThis wipes the keyboard's onboard "+
         "settings. A snapshot is saved to backups/ first."))return;
       if(prompt("Type ERASE to confirm:")!=="ERASE"){toast("cancelled");return;}
       const r=await post("/api/factory-reset",{confirm:"ERASE"});
-      toast("factory reset done — snapshot in "+(r.backup||"backups/"));});
+      toast("factory reset done, snapshot in "+(r.backup||"backups/"));});
   }
 }
 
@@ -5313,11 +5313,11 @@ function showDiagReport(r){
     `<div class="kmnote ${wp.match&&wp.restored!==false?"ok":"warn2"}" style="margin-top:12px">
        <span class="kmicon">${wp.match&&wp.restored!==false?"&#10003;":"&#9888;"}</span>
        <div class="kmbody"><b>Write test:</b> ${
-         wp.error ? "failed &mdash; "+wp.error
+         wp.error ? "failed: "+wp.error
          : (wp.match ? "wrote "+wp.wrote_mm+" mm and read it back correctly, so "
                       +"the write path works on this board."
                      : "wrote "+wp.wrote_mm+" mm but read back "+wp.read_back_mm
-                      +" mm &mdash; the write offsets do not match this board.")}
+                      +" mm, so the write offsets do not match this board.")}
          ${wp.restored===false
            ? "<br><b>The original value could not be restored.</b> It was a "
              +"volatile write, so replugging the keyboard clears it."
@@ -5332,11 +5332,11 @@ function showDiagReport(r){
     <div class="kmnote ok" style="margin-top:16px">
       <span class="kmicon">&#9432;</span>
       <div class="kmbody">
-        <b>${d.registry_name||"Unknown board"}</b> ·
-        <code>${d.vendor_id}:${d.product_id}</code> ·
+        <b>${d.registry_name||"Unknown board"}</b>,
+        <code>${d.vendor_id}:${d.product_id}</code>,
         protocol ${f.protocol_version}<br>
         This contains only what the keyboard reports. <b>No serial number,
-        no profiles, no app rules</b> — nothing that identifies you or your PC.
+        no profiles, no app rules</b>, nothing that identifies you or your PC.
       </div></div>
     ${wpNote}
 
@@ -5388,7 +5388,7 @@ function showUpdate(u){
     if(st&&st.state==="downloading"){
       body=`<div class="uprog"><div class="upbar" style="width:${st.percent}%"></div></div>
             <div class="sub" style="margin-top:6px">${bytes(st.done)}${
-              st.total?" of "+bytes(st.total):""} — ${st.percent}%</div>`;
+              st.total?" of "+bytes(st.total):""} (${st.percent}%)</div>`;
     }else if(st&&st.state==="ready"){
       body=`<div class="sub" style="margin-top:12px">Downloaded and verified.
               The app will close, update, and start again on its own.</div>`;

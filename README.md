@@ -227,15 +227,15 @@ like no update at all.
 |---|---|
 | `src/mad68/` | the driver: protocol, transport, profiles, switcher, web UI |
 | `tools/` | what ships: `tray.py`, `hud.py`, and the `backup.py` / `restore.py` safety net |
-| `dev/` | development only, gitignored — test harness and hardware probes |
+| `dev/` | development only (gitignored): test harness and hardware probes |
 | `packaging/` | PyInstaller spec and Inno Setup script |
 | `assets/` | logo and icon (see `assets/README.md`) |
-| `research/` | local only, gitignored — protocol notes, the deobfuscation tool and the deobfuscated vendor bundle |
-| `profiles/` | local only, gitignored — profile JSON when running from source |
+| `research/` | local only (gitignored): protocol notes, the deobfuscation tool and the deobfuscated vendor bundle |
+| `profiles/` | local only (gitignored): profile JSON when running from source |
 
 Nothing under `research/` is in the repository. Most of it is the
-deobfuscated copy of the vendor's own JavaScript — a reproduction of someone
-else's copyrighted source — and the notes and tool that were written from it
+deobfuscated copy of the vendor's own JavaScript (a reproduction of someone
+else's copyrighted source), and the notes and tool that were written from it
 live beside it. None of it is needed to build or run anything; what the driver
 learned from it is in `src/mad68/`.
 
@@ -249,7 +249,7 @@ python dev/check_pages.py      # parses the web UI and renders every tab
 
 `check_pages.py` is worth knowing about: it executes the page against a DOM stub
 and renders every tab, sub-tab, editor and lighting effect. Parsing alone cannot
-catch a `ReferenceError`, and one shipped that way — a missing constant threw
+catch a `ReferenceError`, and one shipped that way: a missing constant threw
 while building the Advanced Key list, which meant no event handlers were ever
 attached and every button in that section was dead.
 
@@ -268,7 +268,7 @@ Confirmed on hardware, reading and writing:
 | MAD60 HE RGB | `0x373B:0x1054` | 5 × 14, 61 keys |
 | MAD60 HE RGB (ISO) | `0x373B:0x1202` | 5 × 14 |
 
-The `DuckBread` controller backs 54 boards in the same family — see
+The `DuckBread` controller backs 54 boards in the same family. See
 [`src/mad68/devices.py`](src/mad68/devices.py) for the full list, taken from
 the vendor's own registry. They share the packet layouts, vendor sub-commands
 and flash semantics; only the matrix geometry differs, and the driver reads
@@ -305,7 +305,7 @@ The more interesting risk is the other direction: what happens here if you
 flash *new* firmware through the official tool. Every packet layout in this
 driver, every byte offset, every enum, was reverse engineered from one specific
 firmware build and confirmed against it on real hardware. A firmware update
-could change any of that. It is not hypothetical — the vendor's own app does
+could change any of that. It is not hypothetical: the vendor's own app does
 the same kind of version check internally, gating whether advanced keys are
 even offered based on a firmware version number in its device table. Wire
 formats do change between firmware builds.
@@ -313,7 +313,7 @@ formats do change between firmware builds.
 So the driver checks. It reads the keyboard's own reported protocol version on
 every connect and compares it against the version this build was verified
 against (`KNOWN_PROTOCOL_VERSION` in `src/mad68/protocol.py`). If they match,
-nothing is shown — this is the common case and should stay invisible. If they
+nothing is shown. This is the common case and should stay invisible. If they
 do not, a banner appears across every tab saying so, naming the live version
 and recommending a backup and the official configurator until it is confirmed
 safe.

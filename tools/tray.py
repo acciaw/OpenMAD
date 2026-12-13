@@ -333,7 +333,7 @@ class TrayApp:
         name = self.switcher.active_profile or "?"
         self.icon.icon = make_icon(self.state)
         app = self.switcher.current_app
-        parts = [f"OpenMAD — {name}"]
+        parts = [f"OpenMAD - {name}"]
         if self.dry_run:
             parts.append("(dry run)")
         if app and app.exe:
