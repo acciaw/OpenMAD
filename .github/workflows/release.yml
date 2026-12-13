@@ -7,7 +7,7 @@
 # be -- the app, the installer, the update check and now the git tag all read
 # the same number, and none of them can be bumped without the others.
 #
-# The installer is attested (actions/attest-build-provenance), which ties the
+# The installer is attested (actions/attest), which ties the
 # binary to this repository, this commit and this workflow run. Anyone can
 # check a download before running it:
 #
@@ -23,6 +23,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build, check and attest the installer, but tag and publish nothing"
+        type: boolean
+        default: false
 
 permissions:
   contents: write        # create the tag and the release
@@ -44,13 +49,15 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0        # tags, so the "already released?" test can work
 
       - id: v
         name: Read version.ini and look for its tag
         shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}   # empty on a push
         run: |
           set -euo pipefail
           # configparser, not sed: the same parser mad68.spec and the app use,
@@ -65,7 +72,10 @@ jobs:
           PY
 
           tag="v$(python3 -c "import configparser;c=configparser.ConfigParser();c.read('version.ini',encoding='utf-8');print(c['app']['version'])")"
-          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            echo "dry run - building $tag without publishing it."
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          elif git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
             echo "$tag already exists - nothing to release."
             echo "needed=false" >> "$GITHUB_OUTPUT"
           else
@@ -79,9 +89,9 @@ jobs:
     if: needs.check.outputs.needed == 'true'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
           cache: pip
@@ -136,7 +146,10 @@ jobs:
           "SETUP=$setup" >> $env:GITHUB_ENV
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        # actions/attest with only a subject makes SLSA build provenance, the
+        # same attestation attest-build-provenance did; that action is now a
+        # thin wrapper around this one.
+        uses: actions/attest@v4
         with:
           subject-path: ${{ env.SETUP }}
 
@@ -163,6 +176,7 @@ jobs:
           fi
 
       - name: Tag and publish the release
+        if: ${{ !inputs.dry_run }}
         # gh creates the tag as part of the release, pointed at this commit.
         #
         # That tag is a lightweight ref and carries no signature, so it will
