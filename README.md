@@ -350,7 +350,7 @@ each release on the [releases page](https://github.com/Acciaw/OpenMAD/releases).
 Both are built by the [release workflow](.github/workflows/release.yml) on
 GitHub-hosted runners, from the source in this repository. Nothing built
 anywhere else is signed, and every signing request is approved by hand.
-Releases up to and including 1.2.0 are not signed.
+Releases published before SignPath approved the project are not signed.
 
 Team roles:
 

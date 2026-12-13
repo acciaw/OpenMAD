@@ -19,7 +19,7 @@ widths, which the flat per-key colour array is not -- see the note below.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable
 
@@ -46,7 +46,6 @@ from .protocol import (
     MAX_RT_WRITE,
     TOTAL_KEYS,
     AdvancedKeyMode,
-    FlashOp,
 )
 
 # Profiles are geometry-independent on purpose.
@@ -630,6 +629,17 @@ class Profile:
         )
 
 
+# The profile most recently applied by anything in this process: the switcher,
+# a pick from the tray, or the configurator. After the keyboard reconnects it
+# has lost its temporary settings, and this says which ones to put back.
+last_applied: str | None = None
+
+
+def remember_applied(name: str | None) -> None:
+    global last_applied
+    last_applied = name
+
+
 @dataclass
 class ApplyPlan:
     """What must be written to bring the device to a profile.
@@ -650,6 +660,15 @@ class ApplyPlan:
     performance_patch: dict | None = None
     tap_dance: list[TapDance] = field(default_factory=list)
     dks: list[Dks] = field(default_factory=list)
+
+    def temporary_only(self) -> "ApplyPlan":
+        """This plan without anything the keyboard stores as it is written.
+
+        What is left is actuation, rapid trigger and lighting, which are all a
+        power cycle loses. Everything dropped here survived it anyway.
+        """
+        return replace(self, keymap=None, advanced_keys=[], tap_dance=[],
+                       dks=[], performance_patch=None)
 
     @property
     def is_empty(self) -> bool:
@@ -709,10 +728,17 @@ class ApplyPlan:
 
         By default writes are volatile (FlashOp.NORMAL): they take effect
         immediately but do not consume flash write endurance, which is what makes
-        automatic per-application switching sustainable. Pass persist=True only
-        for a deliberate user-initiated save.
+        automatic per-application switching sustainable.
+
+        persist=True is for a deliberate save into onboard memory. The plan is
+        applied the same way, then the keyboard's whole live state is saved:
+        actuation, rapid trigger and lighting, including the parts this plan
+        did not have to write because they already matched. The editor applies
+        every change live as it is made, so by the time a profile is saved most
+        of it already matches the board. Saving only what the plan wrote is how
+        rapid trigger came back wrong after a replug while actuation, which an
+        advanced-key write had knocked out of step, survived.
         """
-        flash_op = FlashOp.ERASE_AND_WRITE if persist else FlashOp.NORMAL
         packets = 0
 
         # Order matters. Writing an advanced key re-applies its own actuation
@@ -750,9 +776,9 @@ class ApplyPlan:
             packets += 4
 
         if self.actuation is not None:
-            packets += kb.write_actuation_bulk(self.actuation, flash_op=flash_op)
+            packets += kb.write_actuation_bulk(self.actuation)
         if self.rapid_trigger is not None:
-            packets += kb.write_rapid_trigger_bulk(self.rapid_trigger, flash_op=flash_op)
+            packets += kb.write_rapid_trigger_bulk(self.rapid_trigger)
         if self.keymap is not None:
             # The keymap is a VIA dynamic-keymap buffer and always persists;
             # there is no volatile variant for it.
@@ -763,6 +789,15 @@ class ApplyPlan:
         if self.light is not None:
             kb.write_light_info(self.light)
             packets += 1
+
+        if persist:
+            # Keymap, advanced keys, tap dance, DKS and the performance
+            # switches are stored as they are written. Actuation and rapid
+            # trigger need a flash save, and lighting its own commit.
+            packets += kb.commit_to_flash()
+            if self.profile.light is not None or self.profile.key_colors is not None:
+                kb.save_lighting()
+                packets += 1
         return packets
 
 

@@ -141,13 +141,15 @@ class FlashOp(IntEnum):
     Mirrors enum Eu. This is the mechanism that makes per-application profile
     switching safe: NORMAL applies the values without touching flash, so
     switching profiles on every alt-tab costs no write endurance. Only an
-    explicit user-initiated save should use ERASE_AND_WRITE.
+    explicit user-initiated save touches flash, and it does so the way the
+    vendor's configurator does: ERASE on the first packet of the table, NORMAL
+    on the ones between, WRITE on the last (see Mad68._flash_ops).
     """
 
     NORMAL = 0x00           # apply only; does not commit to flash
-    ERASE = 0x01
-    WRITE = 0x02
-    ERASE_AND_WRITE = 0x03  # persist across power cycle
+    ERASE = 0x01            # first packet of a flash save
+    WRITE = 0x02            # last packet of a flash save
+    ERASE_AND_WRITE = 0x03  # never sent by the vendor's tool; one-packet tables only
 
 
 # Bulk (buffer) vendor packet geometry, V2 layouts.

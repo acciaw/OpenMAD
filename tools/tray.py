@@ -230,6 +230,7 @@ class TrayApp:
         self.switcher = Switcher(
             self.config, PROFILE_DIR, on_event=self._on_event, dry_run=dry_run
         )
+        self.switcher.on_restored = self._on_restored
         self.dry_run = dry_run
         # The configurator's HTTP server, served from this process.
         self._httpd = None
@@ -306,6 +307,12 @@ class TrayApp:
         self._cfg_mtime = self._config_mtime()
 
     # events
+
+    def _on_restored(self, name: str) -> None:
+        # The configurator reconnected on its own and matched the board against
+        # its profiles before the settings were back, so tell it what is loaded.
+        if self._sampler is not None:
+            self._sampler.active_profile = name
 
     def _on_event(self, event: SwitchEvent) -> None:
         if "failed" in event.note or "not found" in event.note or "unreadable" in event.note:

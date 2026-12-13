@@ -30,7 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .device import Mad68
+from . import profile as profiles
+from .device import Mad68, is_connected
 from .profile import Profile
 
 CONFIG_VERSION = 1
@@ -324,6 +325,13 @@ class Switcher:
         self._retry_after: float = 0.0
         self._consecutive_failures: int = 0
 
+        # Reconnect detection, see watch_connection.
+        self._connected: bool | None = None
+        self._checked_at: float = 0.0
+        self._restore_at: float | None = None
+        self._restore_tries: int = 0
+        self.on_restored: Callable[[str], None] | None = None
+
     # profile loading
 
     def load_profile(self, name: str) -> Profile:
@@ -372,6 +380,8 @@ class Switcher:
         try:
             with Mad68(writes=not self.dry_run) as kb:
                 plan = profile.plan(kb)
+                if not self.dry_run:
+                    profiles.remember_applied(name)
                 if plan.is_empty:
                     # Device already matches; record the name so we stop diffing.
                     self._note_success(now, name)
@@ -402,10 +412,82 @@ class Switcher:
             self.on_event(event)
         return event
 
+    # reconnect
+
+    # How often to look for the keyboard, how long to let it settle after it
+    # appears, and the gap between polls that can only mean the PC was asleep.
+    CHECK_EVERY_S = 1.0
+    SETTLE_S = 1.0
+    SLEPT_S = 15.0
+    RESTORE_TRIES = 5
+
+    def watch_connection(self) -> None:
+        """Put the active profile back after the keyboard loses power.
+
+        Actuation, rapid trigger and lighting are applied without touching the
+        keyboard's flash, so a replug, or a PC sleeping and cutting USB power,
+        quietly returns it to whatever is stored onboard while the app still
+        believes the profile is loaded. This only ever writes those temporary
+        settings, and works with auto-switching off as well as on.
+        """
+        now = time.monotonic()
+        gap = now - self._checked_at
+        if gap < self.CHECK_EVERY_S:
+            return
+        slept = self._checked_at > 0 and gap > self.SLEPT_S
+        self._checked_at = now
+        try:
+            present = is_connected()
+        except Exception:
+            return
+        was, self._connected = self._connected, present
+        if not present:
+            self._restore_at = None
+            return
+        if was is False or slept:
+            self._restore_at = now + self.SETTLE_S
+            self._restore_tries = 0
+            return
+        if self._restore_at is None or now < self._restore_at:
+            return
+
+        event = self.restore()
+        self._restore_tries += 1
+        if event is None or not event.note.startswith("restore failed"):
+            self._restore_at = None
+        elif self._restore_tries >= self.RESTORE_TRIES:
+            self._restore_at = None
+        else:
+            self._restore_at = now + self.BACKOFF_SECONDS[0]
+
+    def restore(self) -> SwitchEvent | None:
+        """Re-send the last applied profile's temporary settings."""
+        name = profiles.last_applied
+        if name is None or self.dry_run:
+            return None
+        now = time.monotonic()
+        try:
+            profile = self.load_profile(name)
+        except FileNotFoundError:
+            return None
+        try:
+            with Mad68(writes=True) as kb:
+                plan = profile.plan(kb).temporary_only()
+                packets = 0 if plan.is_empty else plan.execute(kb)
+        except Exception as exc:
+            return self._emit(SwitchEvent(now, self.current_app, name, 0,
+                                          f"restore failed: {exc}"))
+        self.active_profile = name
+        if self.on_restored:
+            self.on_restored(name)
+        return self._emit(SwitchEvent(now, self.current_app, name, packets,
+                                      "restored after reconnect"))
+
     # polling loop
 
     def poll_once(self) -> None:
         """One iteration: read foreground app, debounce, switch if warranted."""
+        self.watch_connection()
         if not self.config.enabled:
             return
 

@@ -31,6 +31,7 @@ from .keycodes import label
 from .paths import assets_dir
 from .updater import UPDATER, frozen_install_supported, pick_installer_asset
 from .profile import (
+    remember_applied,
     PER_KEY_EFFECT,
     Profile,
     default_profile,
@@ -1315,6 +1316,7 @@ def make_handler(sampler: Sampler):
                     prof = Profile.load(s.profile_dir / f"{name}.json")
                     n = prof.plan(kb).execute(kb, persist=bool(d.get("persist")))
                     s.active_profile = name
+                    remember_applied(name)
                     return {"packets": n}
 
                 return s.submit(apply, timeout=30)
@@ -1633,6 +1635,7 @@ def make_handler(sampler: Sampler):
                     def push(kb):
                         n = prof.plan(kb).execute(kb)
                         s.active_profile = name
+                        remember_applied(name)
                         return n
 
                     applied = s.submit(push, timeout=60)
@@ -1691,6 +1694,8 @@ def make_handler(sampler: Sampler):
                 backup = s.submit(lambda kb: _emergency_backup(kb, s.profile_dir),
                                   timeout=120)
                 s.submit(wipe, timeout=60)
+                # Nothing is applied any more; do not put it back on a replug.
+                remember_applied(None)
                 return {"backup": backup}
 
             if path == "/api/profile/delete":
@@ -1702,6 +1707,7 @@ def make_handler(sampler: Sampler):
                 dest.unlink()
                 if s.active_profile == name:
                     s.active_profile = None
+                    remember_applied(None)
                 return {"deleted": name, "referenced_by_rules": referenced}
 
             if path == "/api/profile/rename":
@@ -1719,6 +1725,7 @@ def make_handler(sampler: Sampler):
                 src.unlink()
                 if s.active_profile == name:
                     s.active_profile = new
+                    remember_applied(new)
                 return {"renamed": [name, new],
                         "referenced_by_rules": _switcher_references(s.profile_dir, name)}
 
@@ -1734,20 +1741,13 @@ def make_handler(sampler: Sampler):
                     # like that profile on its own, which includes its key
                     # bindings, and this is already an explicit flash write
                     # behind a confirmation.
-                    p = prof.plan(kb, include_keymap=True)
-                    if p.is_empty:
-                        # The device already matches, so there is nothing to
-                        # write, but "already applied" says nothing about what
-                        # is in flash. Force the current values in, otherwise
-                        # setting the active profile as onboard would silently
-                        # do nothing.
-                        kb.commit_to_flash()
-                        packets = 0
-                    else:
-                        # persist=True already writes with ERASE_AND_WRITE, so a
-                        # follow-up commit would burn a second flash cycle.
-                        packets = p.execute(kb, persist=True)
+                    # persist=True saves the board's whole live state once the
+                    # differences are applied, not just the differences:
+                    # "already applied" says nothing about what is in flash,
+                    # and the editor has usually applied most of it already.
+                    packets = prof.plan(kb, include_keymap=True).execute(kb, persist=True)
                     s.active_profile = name
+                    remember_applied(name)
                     return packets
 
                 packets = s.submit(commit, timeout=90)

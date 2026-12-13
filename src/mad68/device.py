@@ -113,6 +113,12 @@ def find_interfaces() -> list[dict]:
     )
 
 
+def is_connected() -> bool:
+    """True if a keyboard's config interface is present. Opens nothing."""
+    return any(d.get("usage_page") == USAGE_PAGE and d.get("usage") == USAGE
+               for d in hid.enumerate(VENDOR_ID, 0))
+
+
 def in_bootloader() -> bool:
     """True if any known board is sitting in its bootloader.
 
@@ -614,7 +620,9 @@ class Mad68:
     #
     # The bulk forms carry many keys per packet and, on write, an explicit
     # flashOp. FlashOp.NORMAL applies values without committing to flash,
-    # which is what makes per-application switching free of write wear.
+    # which is what makes per-application switching free of write wear. A
+    # flash save is a sequence of flashOps across the packets, see
+    # _flash_ops below.
     #
     #   request : [cmd, 0x96, sub, _, _, off_hi, off_lo, size, ...]
     #   read    : data at byte 8
@@ -698,37 +706,71 @@ class Mad68:
         payload[start:start + len(data)] = data
         self.send(build(Cmd.SET_KEYBOARD_VALUE, bytes(payload)))
 
+    # Saving a bulk table to flash, the way the vendor's own configurator does
+    # it (setTogThAllV2 / setRTKeyInfoAllV2): the first packet carries `erase`,
+    # the middle ones `normal`, the last one `write`, with a 200 ms pause after
+    # the erase and after the write while the controller is busy with flash.
+    # The whole table goes in one pass, because the erase clears all of it.
+    #
+    # OpenMAD used to send `eraseAndWrite` on every packet instead, a value the
+    # vendor's tool never sends: up to 7 + 19 erase cycles per save rather than
+    # 2, back to back with no pause, on firmware only ever tested against the
+    # sequence above.
+    FLASH_SETTLE_S = 0.2
+
+    def _flash_ops(self, packets: int, offset: int, keys: int) -> list[FlashOp]:
+        """Per-packet flashOp for a bulk write: all NORMAL, or a flash save."""
+        if offset != 0 or keys != self.total_keys:
+            raise ValueError(
+                f"a flash save must cover the whole table ({self.total_keys} keys "
+                f"from 0), not {keys} from {offset}: the erase clears all of it")
+        if packets == 1:
+            return [FlashOp.ERASE_AND_WRITE]
+        return [FlashOp.ERASE] + [FlashOp.NORMAL] * (packets - 2) + [FlashOp.WRITE]
+
+    def _write_bulk_chunks(self, sub: Vendor, chunks: list[bytes], sizes: list[int],
+                           offset: int, persist: bool) -> int:
+        ops = (self._flash_ops(len(chunks), offset, sum(sizes)) if persist
+               else [FlashOp.NORMAL] * len(chunks))
+        at = offset
+        for n, (data, size, op) in enumerate(zip(chunks, sizes, ops)):
+            self._bulk_write(sub, at, size, data, op)
+            at += size
+            if persist and (n == 0 or n == len(chunks) - 1):
+                time.sleep(self.FLASH_SETTLE_S)
+        return len(chunks)
+
     def write_actuation_bulk(self, values: list[float], offset: int = 0, *,
-                             flash_op: FlashOp = FlashOp.NORMAL) -> int:
-        """Write actuation points in mm. Returns the number of packets sent."""
-        packets = 0
-        i = 0
-        while i < len(values):
-            chunk = values[i:i + MAX_ACTUATION_WRITE]
-            data = b"".join(
-                travel_bytes(v) for v in chunk
-            )
-            self._bulk_write(Vendor.BUFFER_TOG_TH, offset + i, len(chunk), data, flash_op)
-            packets += 1
-            i += len(chunk)
-        return packets
+                             persist: bool = False) -> int:
+        """Write actuation points in mm. Returns the number of packets sent.
+
+        Volatile by default. persist=True saves the table to flash, and then
+        values must be the whole table, from offset 0.
+        """
+        groups = [values[i:i + MAX_ACTUATION_WRITE]
+                  for i in range(0, len(values), MAX_ACTUATION_WRITE)]
+        chunks = [b"".join(travel_bytes(v) for v in g) for g in groups]
+        return self._write_bulk_chunks(Vendor.BUFFER_TOG_TH, chunks,
+                                       [len(g) for g in groups], offset, persist)
 
     def write_rapid_trigger_bulk(self, specs: list[RapidTrigger], offset: int = 0, *,
-                                 flash_op: FlashOp = FlashOp.NORMAL) -> int:
-        """Write rapid-trigger settings. Returns the number of packets sent."""
-        packets = 0
-        i = 0
-        while i < len(specs):
-            chunk = specs[i:i + MAX_RT_WRITE]
+                                 persist: bool = False) -> int:
+        """Write rapid-trigger settings. Returns the number of packets sent.
+
+        Volatile by default. persist=True saves the table to flash, and then
+        specs must be the whole table, from offset 0.
+        """
+        groups = [specs[i:i + MAX_RT_WRITE] for i in range(0, len(specs), MAX_RT_WRITE)]
+        chunks = []
+        for g in groups:
             data = bytearray()
-            for rt in chunk:
+            for rt in g:
                 data.append(1 if rt.enabled else 0)
                 data += travel_bytes(rt.release_mm)
                 data += travel_bytes(rt.press_mm)
-            self._bulk_write(Vendor.BUFFER_RT, offset + i, len(chunk), bytes(data), flash_op)
-            packets += 1
-            i += len(chunk)
-        return packets
+            chunks.append(bytes(data))
+        return self._write_bulk_chunks(Vendor.BUFFER_RT, chunks,
+                                       [len(g) for g in groups], offset, persist)
 
     # telemetry
     #
@@ -1181,16 +1223,17 @@ class Mad68:
         macros[index] = steps
         self.write_macro_steps(macros)
 
-    def commit_to_flash(self) -> None:
+    def commit_to_flash(self) -> int:
         """Persist the currently applied HE values across a power cycle.
 
-        Re-sends the live values with ERASE_AND_WRITE. Call this only for a
+        Reads the live actuation and rapid-trigger tables and saves both, whole,
+        to flash. Returns the number of packets sent. Call this only for a
         deliberate save, never on an automatic profile switch.
         """
         actuation = self.read_actuation_bulk()
         triggers = self.read_rapid_trigger_bulk()
-        self.write_actuation_bulk(actuation, flash_op=FlashOp.ERASE_AND_WRITE)
-        self.write_rapid_trigger_bulk(triggers, flash_op=FlashOp.ERASE_AND_WRITE)
+        return (self.write_actuation_bulk(actuation, persist=True)
+                + self.write_rapid_trigger_bulk(triggers, persist=True))
 
     def iter_probe_reads(self) -> Iterator[tuple[str, bytes]]:
         """Read-only sweep of the informational vendor sub-commands."""

@@ -7,6 +7,16 @@ first time it starts after an update. The same text becomes the GitHub release
 notes. Write entries for the people using the app, newest version first, as
 `## <version> - <date>` followed by `### <section>` headings and `- ` bullets.
 
+## 1.2.1 - 2026-12-13
+
+### Fixes
+- **Rapid trigger was lost after unplugging the keyboard**, even after "Save to keyboard". Saving only stored the settings that differed from what the keyboard was already using, which usually left rapid trigger and lighting out. It now stores everything. If this happened to you, click "Save to keyboard" once more.
+- Saving to the keyboard now writes its memory the same way the manufacturer's tool does, with far fewer erase cycles.
+- After a replug, or after your PC wakes from sleep, the keyboard fell back to its stored settings while OpenMAD still showed your profile as active. OpenMAD now puts the profile back by itself. This does not write to the keyboard's memory.
+
+### New
+- A privacy policy, shown during setup.
+
 ## 1.2.0 - 2026-12-13
 
 ### More keyboards
