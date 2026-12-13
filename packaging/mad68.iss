@@ -69,7 +69,6 @@ Source: "..\assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion skip
 [Icons]
 Name: "{group}\{#AppName}";       Filename: "{app}\{#AppExe}"; Tasks: startmenuicon
 Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
-Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: startup
 
 ; Every task is checked by default. Inno checks a task unless its Description
 ; carries the `unchecked` flag, so simply listing them gives the wizard page the
@@ -80,6 +79,13 @@ Name: "desktopicon";   Description: "Create a desktop shortcut"
 Name: "startmenuicon"; Description: "Create a Start-menu shortcut"
 Name: "autoupdate";    Description: "Check for updates automatically"
 
+; 1.1.x also put a shortcut in the Startup folder for the "startup" task, on
+; top of the Run key below, so the app started twice at every sign-in -- and
+; the shortcut stayed even after start-at-sign-in was turned off in the app,
+; which only manages the Run key. The Run key alone is the mechanism now.
+[InstallDelete]
+Type: files; Name: "{userstartup}\{#AppName}.lnk"
+
 [Registry]
 ; Mirrors the settings the app reads. Removed on uninstall so nothing is left
 ; pointing at a program that is gone.
@@ -88,7 +94,7 @@ Root: HKCU; Subkey: "Software\{#AppName}"; ValueType: dword; ValueName: "CheckUp
 Root: HKCU; Subkey: "Software\{#AppName}"; ValueType: dword; ValueName: "CheckUpdates"; \
     ValueData: "0"; Check: not WizardIsTaskSelected('autoupdate'); Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
-    ValueName: "{#AppName}"; ValueData: """{app}\{#AppExe}"""; \
+    ValueName: "{#AppName}"; ValueData: """{app}\{#AppExe}"" --background"; \
     Tasks: startup; Flags: uninsdeletevalue
 
 [Run]

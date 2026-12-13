@@ -70,16 +70,18 @@ def _installer_check_updates(default: bool = True) -> bool:
 def _launch_command() -> str:
     """The command the Run key should execute.
 
-    Frozen by PyInstaller this is just the executable. From a source checkout it
+    Frozen by PyInstaller this is the executable. From a source checkout it
     has to be pythonw plus the tray script, or signing in would pop a console.
+    --background keeps a sign-in start in the tray; a start by hand opens the
+    configurator.
     """
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}"'
+        return f'"{sys.executable}" --background'
     tray = Path(__file__).resolve().parent.parent.parent / "tools" / "tray.py"
     exe = Path(sys.executable)
     pythonw = exe.with_name("pythonw.exe")
     runner = pythonw if pythonw.exists() else exe
-    return f'"{runner}" "{tray}"'
+    return f'"{runner}" "{tray}" --background'
 
 
 def get_start_at_login() -> bool:
@@ -91,6 +93,33 @@ def get_start_at_login() -> bool:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH) as key:
             winreg.QueryValueEx(key, RUN_KEY_NAME)
+            return True
+    except OSError:
+        return False
+
+
+def refresh_start_at_login() -> bool:
+    """Add --background to a Run entry written by 1.1.x for this same program.
+
+    Only an entry that is exactly the old command for this executable is
+    touched, so a copy run from a source checkout never takes over the
+    installed app's entry, or the other way round. Never creates the entry:
+    whether to start at sign-in is the user's choice. Returns whether anything
+    was rewritten.
+    """
+    try:
+        import winreg
+    except ImportError:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0,
+                            winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+            current, _ = winreg.QueryValueEx(key, RUN_KEY_NAME)
+            want = _launch_command()
+            old = want.removesuffix(" --background")
+            if str(current).strip().lower() != old.lower():
+                return False
+            winreg.SetValueEx(key, RUN_KEY_NAME, 0, winreg.REG_SZ, want)
             return True
     except OSError:
         return False

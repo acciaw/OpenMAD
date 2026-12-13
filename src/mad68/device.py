@@ -127,27 +127,34 @@ def in_bootloader() -> bool:
 def find_config_interface(product_id: int | None = None) -> dict:
     """The raw-HID config interface (usage page 0xFF60, usage 0x61).
 
-    With no product_id, any board in the registry will do and the lowest ID
+    With no product_id, a board in the registry is preferred and the lowest ID
     present wins. Pinning to a single PID was what limited this driver to one
     keyboard: the config interface is a property of the controller, and the
     controller is shared across the whole family.
 
+    Failing that, any other board on the vendor's VID that exposes the same
+    interface is taken too. It used to be refused outright, which made the
+    "unrecognised board, opens read-only" path below unreachable: owners of
+    boards the registry had missed (issues #4, #13, #14, #15) got "no
+    interface ... for any known board" and no way to send the report that
+    would have added them. Taking it is safe because Mad68 opens an
+    unrecognised board as unverified, which is read-only.
+
     One vendor-wide enumeration, filtered here, rather than one call per
-    registered ID. The obvious version -- looping hid.enumerate over all 25
-    PIDs -- measured 35 ms against 8.5 ms for the single call, and the switcher
-    opens the device on every profile apply, so that would have made every
-    supported board pay four times over for the privilege of supporting the
-    other twenty-four.
+    registered ID. The obvious version -- looping hid.enumerate over every
+    registered PID -- measured 35 ms against 8.5 ms for the single call, and the
+    switcher opens the device on every profile apply.
     """
-    candidates = [
+    config = [
         d
         for d in hid.enumerate(VENDOR_ID, 0)
         if d.get("usage_page") == USAGE_PAGE and d.get("usage") == USAGE
         and (product_id is None
              or int(d.get("product_id") or 0) == product_id)
-        and (product_id is not None
-             or int(d.get("product_id") or 0) in devices.BY_PRODUCT_ID)
     ]
+    known = [d for d in config
+             if int(d.get("product_id") or 0) in devices.BY_PRODUCT_ID]
+    candidates = known or config
 
     if not candidates:
         if in_bootloader():
@@ -157,8 +164,9 @@ def find_config_interface(product_id: int | None = None) -> dict:
             )
         raise DeviceNotFound(
             f"no interface with usage page {USAGE_PAGE:#06x} / usage {USAGE:#04x} "
-            f"for any known board on {VENDOR_ID:#06x}. Is the keyboard connected "
-            f"directly, rather than through a hub or KVM that filters HID?"
+            f"on any {VENDOR_ID:#06x} keyboard. Is the keyboard connected "
+            f"directly by USB cable, rather than through a hub or KVM that "
+            f"filters HID?"
         )
 
     # More than one board plugged in at once is legitimate; the driver just has
@@ -184,6 +192,7 @@ class Mad68:
         self._dev: hid.device | None = None
         self.info: dict = {}
         self._populated: list[bool] | None = None
+        self._populated_known = False
         # Filled in by open(): which board this is, and what firmware it runs.
         # Cached privately because protocol_version() is a method on this class
         # and callers already depend on it.
@@ -238,7 +247,7 @@ class Mad68:
         self._dev = dev
         self.info = iface
         pid = int(iface.get("product_id") or 0)
-        self.spec = devices.describe(pid)
+        self.spec = devices.describe(pid, iface.get("product_string"))
         # A board the user has deliberately unlocked writes like a verified one.
         # Consulted here rather than passed in, so every entry point -- HUD,
         # tray switcher, CLI -- honours the same decision without plumbing.
@@ -545,6 +554,10 @@ class Mad68:
         return int.from_bytes(r.payload[3:5], "big")
 
     def write_keycode(self, layer: int, row: int, col: int, keycode: int) -> None:
+        # Bounds come from the connected board. The HUD once computed row and
+        # column with a hard-coded width of 15, which on a 14-wide board named
+        # a different key -- or, for column 14, one that does not exist.
+        self.keymap_index(layer, row, col)
         self.cmd(
             Cmd.DYNAMIC_KEYMAP_SET_KEYCODE,
             bytes([layer, row, col]) + keycode.to_bytes(2, "big"),
@@ -787,19 +800,76 @@ class Mad68:
 
         No board in this family fills its matrix: a 68-key board leaves 7 of its
         75 positions empty, a 61-key 60% board leaves 9 of its 70. Those have no
-        sensor and no LED: their calibration flag is clear and their colour
-        always reads back black no matter what is written. Anything diffing
-        per-key state has to skip them or it will never converge.
+        sensor and no LED, and their colour always reads back black no matter
+        what is written. Anything diffing per-key state has to skip them or it
+        will never converge.
 
-        This is also the only authority on which physical key sits where, so
-        the UI's drawn layout is checked against it rather than assumed.
+        This is also the authority on which physical key sits where, so the
+        UI's drawn layout is fitted to it rather than assumed.
+
+        Two sources, combined, because neither is enough alone:
+
+          calibration flags -- set per switch by the calibration routine. This
+              was the only source, and it is only right on a board that has
+              been calibrated end to end. Most board reports came back all
+              zeros or with a handful of ones (a partial calibration), so every
+              key was taken for an empty slot: the HUD fell back to a plain
+              grid, "Select all" picked 9 keys, and per-key lighting was never
+              re-applied because every key was skipped as dead.
+          the keymap -- an empty slot holds keycode 0 on every layer, while a
+              real key holds something on every layer (on the Fn layers at
+              least "transparent", 0x0001). Measured on the MAD68 HE RGB: the
+              7 slots with no keycode on any layer are exactly the 7 its
+              calibration flags leave clear.
+
+        A slot is populated if either says so. The keymap answers on every
+        board whatever its calibration state; the flags still catch a real key
+        someone has bound to "nothing" on all four layers.
         """
         if getattr(self, "_populated", None) is None:
-            try:
-                self._populated = [bool(v) for v in self.read_calibration_status()]
-            except Exception:
+            cal = self.calibration_mask()
+            km = self.keymap_mask()
+            if cal is None and km is None:
                 self._populated = [True] * self.total_keys
+                self._populated_known = False
+            else:
+                cal = cal or [False] * self.total_keys
+                km = km or [False] * self.total_keys
+                merged = [a or b for a, b in zip(cal, km)]
+                # Nothing at all marked means neither source knew anything,
+                # not that the board has no keys.
+                self._populated_known = any(merged)
+                self._populated = merged if any(merged) else [True] * self.total_keys
         return self._populated
+
+    @property
+    def populated_known(self) -> bool:
+        """Whether populated_mask() came from the board or is an all-keys guess."""
+        self.populated_mask()
+        return bool(getattr(self, "_populated_known", False))
+
+    def calibration_mask(self) -> list[bool] | None:
+        """Per-slot calibration flags as booleans, or None if unreadable."""
+        try:
+            return [bool(v) for v in self.read_calibration_status()]
+        except Exception:
+            return None
+
+    def keymap_mask(self, keymap: bytes | None = None) -> list[bool] | None:
+        """Slots that carry a keycode on any layer, or None if unreadable."""
+        try:
+            km = self.read_keymap() if keymap is None else keymap
+        except Exception:
+            return None
+        n = self.total_keys
+        out = [False] * n
+        for layer in range(self.spec.layers):
+            base = layer * n * KEYCODE_SIZE
+            for i in range(n):
+                off = base + i * KEYCODE_SIZE
+                if km[off:off + KEYCODE_SIZE].strip(b"\x00"):
+                    out[i] = True
+        return out
 
     def read_calibration_status(self, count: int | None = None) -> list[int]:
         """Per-key calibration flag; 1 means calibrated. Read-only."""

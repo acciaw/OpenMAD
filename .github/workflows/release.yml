@@ -140,6 +140,28 @@ jobs:
         with:
           subject-path: ${{ env.SETUP }}
 
+      - name: Release notes from CHANGELOG.md
+        # The same text the app shows in What's new after an update, so the
+        # release page and the app cannot say different things. Falls back to
+        # GitHub's generated notes when the changelog has no entry for this
+        # version.
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "${{ needs.check.outputs.version }}" > release-notes.md <<'PY'
+          import sys
+          sys.path.insert(0, "src")
+          from pathlib import Path
+          from mad68.changelog import section_markdown
+          print(section_markdown(sys.argv[1], Path("CHANGELOG.md")), end="")
+          PY
+          if [ -s release-notes.md ]; then
+            echo "NOTES_ARGS=--notes-file release-notes.md" >> "$GITHUB_ENV"
+          else
+            echo "no CHANGELOG.md entry for this version - using generated notes"
+            echo "NOTES_ARGS=--generate-notes" >> "$GITHUB_ENV"
+          fi
+
       - name: Tag and publish the release
         # gh creates the tag as part of the release, pointed at this commit.
         #
@@ -155,4 +177,4 @@ jobs:
           gh release create "${{ needs.check.outputs.tag }}" "$env:SETUP" `
             --target "${{ github.sha }}" `
             --title "${{ needs.check.outputs.name }} ${{ needs.check.outputs.version }}" `
-            --generate-notes
+            ($env:NOTES_ARGS -split ' ')

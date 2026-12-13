@@ -26,7 +26,7 @@ from . import protocol as proto
 from .device import Mad68, RapidTrigger, find_config_interface, in_bootloader
 from .features import AdvancedKey, BoxLight, DeadBand, Dks, DksAction
 from .features import KeyboardFeature, LightInfo, MacroStep
-from . import devices
+from . import changelog, devices, keycodes
 from .keycodes import label
 from .paths import assets_dir
 from .updater import UPDATER, frozen_install_supported, pick_installer_asset
@@ -72,6 +72,12 @@ FOCUS_TRACE_LEN = 160
 # asked "which profile is in your flash?", flash just holds values, so the
 # only way to name it is to remember what we wrote. Verified on load by diffing.
 ONBOARD_STATE = "onboard.json"
+
+# Set when a page has asked whether there is a What's new to show. After an
+# update the tray waits on this before opening a browser: a configurator tab
+# left open across the update reloads itself and asks, and opening a second tab
+# to show the same notes would be noise.
+WHATSNEW_REQUESTED = threading.Event()
 
 
 def _onboard_path(profile_dir: Path) -> Path:
@@ -493,12 +499,14 @@ def read_full_config(kb: Mad68) -> dict:
         "total_keys": spec.total_keys,
         "form_factor": spec.form_factor,
         "board_verified": spec.verified,
-        # Which matrix slots actually carry a switch, straight from the
-        # firmware's own calibration flags. The drawn layout is a table in the
-        # UI and can be wrong for a board nobody here owns; this cannot be, so
-        # the UI falls back to it when the two disagree rather than drawing keys
-        # over dead slots.
-        "populated": safe(lambda: [bool(b) for b in kb.populated_mask()], []),
+        # Which matrix slots actually carry a switch, from the board itself
+        # (calibration flags and keymap, see Mad68.populated_mask). The drawn
+        # layout is a table in the UI and can be wrong for a board nobody here
+        # owns; this cannot be, so the UI fits the table to it. Empty when the
+        # board could not say, so the UI draws the table as it is rather than
+        # fitting it to an all-keys guess.
+        "populated": safe(lambda: [bool(b) for b in kb.populated_mask()]
+                          if kb.populated_known else [], []),
         # Mirrors the gate in Mad68._check exactly: confirmed firmware AND a
         # confirmed model, unless the user has unlocked this board by hand.
         "writes_allowed": bool(
@@ -782,6 +790,13 @@ def build_diagnostic_report(kb: Mad68, write_probe: bool = False) -> dict:
             "key_colors_len": len(safe(kb.read_all_key_colors, [])),
             "populated_mask": safe(lambda: "".join(
                 "1" if b else "0" for b in kb.populated_mask()), ""),
+            # Both sources behind populated_mask, kept apart: on most boards
+            # the calibration flags alone came back all zeros, and only having
+            # the merged answer would hide which source a layout came from.
+            "calibration_mask": safe(lambda: "".join(
+                "1" if b else "0" for b in (kb.calibration_mask() or [])), ""),
+            "keymap_mask": safe(lambda: "".join(
+                "1" if b else "0" for b in (kb.keymap_mask() or [])), ""),
         },
         "probes": probes,
         # Absent unless the user asked for it, and its absence is itself
@@ -1059,7 +1074,7 @@ def device_identity() -> dict:
     try:
         iface = find_config_interface()
         pid = int(iface.get("product_id") or 0)
-        spec = devices.describe(pid)
+        spec = devices.describe(pid, iface.get("product_string"))
         return {
             "present": True,
             "vendor_id": f"{VENDOR_ID:#06x}",
@@ -1164,6 +1179,20 @@ def make_handler(sampler: Sampler):
                         timeout=40))
                 except Exception as exc:
                     self._json({"error": str(exc)}, 503)
+            elif path == "/api/whatsnew":
+                # Pending notes after an update, or with ?all=1 the recent
+                # releases for the window opened from Settings.
+                from urllib.parse import parse_qs, urlparse
+                q = parse_qs(urlparse(self.path).query)
+                if (q.get("all") or [""])[0]:
+                    body = {"pending": False, "current": APP_VERSION,
+                            "releases": changelog.recent()}
+                else:
+                    body = changelog.pending(Path(sampler.profile_dir).parent)
+                    WHATSNEW_REQUESTED.set()
+                body["releases_url"] = (f"https://github.com/{GITHUB_REPO}/releases"
+                                        if GITHUB_REPO else "")
+                self._json(body)
             elif path == "/api/update-check":
                 self._json(check_for_update())
             elif path == "/api/update/status":
@@ -1367,6 +1396,39 @@ def make_handler(sampler: Sampler):
                     key2_row=int(d.get("key2_row", 0)), key2_col=int(d.get("key2_col", 0)),
                     layer=int(d.get("layer", 0)))
                 return s.submit(lambda kb: kb.write_advanced_key(ak))
+
+            if path == "/api/keymap/repair-rgb":
+                # Undo the wrong RGB keycodes OpenMAD 1.1.4 and earlier wrote
+                # (keycodes.LEGACY_RGB), on the board and in every saved
+                # profile, which would otherwise put them back when applied.
+                def repair(kb):
+                    have = kb.read_keymap()
+                    fixed, offsets = keycodes.fix_legacy_rgb(have)
+                    rows, cols = kb.matrix_rows, kb.matrix_cols
+                    for off in offsets:
+                        n = off // 2
+                        layer, rest = divmod(n, rows * cols)
+                        row, col = divmod(rest, cols)
+                        kb.write_keycode(layer, row, col,
+                                         int.from_bytes(fixed[off:off + 2], "big"))
+                    profiles = []
+                    for path_ in sorted(Path(s.profile_dir).glob("*.json")):
+                        try:
+                            doc = json.loads(path_.read_text(encoding="utf-8-sig"))
+                            stored = doc.get("keymap_hex")
+                            if not stored:
+                                continue
+                            new_km, changed = keycodes.fix_legacy_rgb(
+                                bytes.fromhex(stored))
+                            if changed:
+                                doc["keymap_hex"] = new_km.hex()
+                                path_.write_text(json.dumps(doc, indent=2),
+                                                 encoding="utf-8")
+                                profiles.append(path_.stem)
+                        except Exception:
+                            continue
+                    return {"keys": len(offsets), "profiles": profiles}
+                return s.submit(repair)
 
             if path == "/api/keycode":
                 layer, row, col = int(d["layer"]), int(d["row"]), int(d["col"])
@@ -1713,6 +1775,10 @@ def make_handler(sampler: Sampler):
                 st.save(s_path)
                 return {"check_updates": st.check_updates,
                         "start_at_login": get_start_at_login()}
+
+            if path == "/api/whatsnew/seen":
+                changelog.acknowledge(Path(s.profile_dir).parent)
+                return {"seen": True}
 
             # in-app update
 
@@ -2416,6 +2482,100 @@ function staticBoardHTML(cols){
 }
 """
 
+# What's new: the window shown once after an update, and on demand from
+# Settings. Shared by both pages, because the first page someone sees after an
+# update may be either -- the tray opens the home page, and a configurator tab
+# left open across the update reloads itself into the HUD.
+#
+# It has its own overlay rather than the HUD's #modal, which the home page does
+# not have and which every other HUD dialog replaces wholesale.
+WHATSNEW_CSS = r"""
+.wn-back { position: fixed; inset: 0; z-index: 120; display: grid; place-items: center;
+           background: rgba(0,0,0,.62); backdrop-filter: blur(3px); padding: 24px; }
+.wn-box { width: min(560px, 100%); max-height: min(720px, 86vh); display: flex;
+          flex-direction: column; background: #1b1b1f; border: 1px solid var(--panel-brd);
+          border-radius: 14px; box-shadow: 0 24px 70px rgba(0,0,0,.7); overflow: hidden; }
+.wn-head { padding: 22px 24px 16px; border-bottom: 1px solid var(--panel-brd);
+           background: linear-gradient(180deg, rgba(236,51,57,.10), transparent); }
+.wn-eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .08em;
+              text-transform: uppercase; color: var(--accent-hi); }
+.wn-head h2 { font-size: 20px; letter-spacing: -0.01em; text-transform: none;
+              color: var(--ink); margin: 6px 0 4px; }
+.wn-sub { font-size: 12.5px; color: var(--ink-3); }
+.wn-body { padding: 6px 24px 8px; overflow: auto; }
+.wn-rel + .wn-rel { border-top: 1px solid var(--panel-brd); margin-top: 8px; }
+.wn-ver { font-size: 14px; font-weight: 600; color: var(--ink); margin: 16px 0 2px; }
+.wn-ver span { font-weight: 400; color: var(--ink-3); font-size: 12.5px; margin-left: 6px; }
+.wn-sec { font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
+          color: var(--ink-2); margin: 16px 0 6px; }
+.wn-body ul { margin: 0; padding-left: 18px; }
+.wn-body li { font-size: 13.5px; line-height: 1.55; color: var(--ink-2); margin: 5px 0; }
+.wn-body li b { color: var(--ink); font-weight: 600; }
+.wn-body code { font: 12px Consolas, "Cascadia Mono", monospace; color: var(--ink);
+                background: rgba(255,255,255,.07); padding: 1px 5px; border-radius: 4px; }
+.wn-foot { display: flex; align-items: center; gap: 12px; padding: 14px 24px;
+           border-top: 1px solid var(--panel-brd); }
+.wn-foot .wn-gap { flex: 1; }
+.wn-foot a { font-size: 12.5px; }
+"""
+
+WHATSNEW_JS = r"""
+/* Changelog text is ours and bundled, but it is still escaped before the two
+   bits of markdown it uses (**bold**, `code`) are turned into tags. */
+function wnEsc(s){return String(s).replace(/[&<>"']/g,
+  ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);}
+function wnInline(s){return wnEsc(s).replace(/\*\*(.+?)\*\*/g,"<b>$1</b>")
+  .replace(/`([^`]+)`/g,"<code>$1</code>");}
+/* d is /api/whatsnew's answer. manual: opened from Settings, so closing it
+   acknowledges nothing and the heading says "recent" rather than "updated". */
+function showWhatsNew(d,manual){
+  const rel=(d&&d.releases)||[];
+  if(!rel.length)return false;
+  let host=document.getElementById("wn");
+  if(!host){host=document.createElement("div");host.id="wn";document.body.appendChild(host);}
+  const multi=rel.length>1, top=rel[0];
+  const body=rel.map(r=>`<section class="wn-rel">${multi
+      ?`<div class="wn-ver">${wnEsc(r.version)}${r.date?`<span>${wnEsc(r.date)}</span>`:""}</div>`:""}
+    ${r.sections.map(s=>(s.title?`<div class="wn-sec">${wnEsc(s.title)}</div>`:"")
+      +`<ul>${s.items.map(i=>`<li>${wnInline(i)}</li>`).join("")}</ul>`).join("")}
+    </section>`).join("");
+  const sub=manual?"Recent changes"
+    :(d.from?`Updated from ${wnEsc(d.from)}`:"Updated")+(!multi&&top.date?` · ${wnEsc(top.date)}`:"");
+  host.innerHTML=`<div class="wn-back" role="dialog" aria-modal="true" aria-labelledby="wn-title">
+    <div class="wn-box">
+      <div class="wn-head"><div class="wn-eyebrow">What's new</div>
+        <h2 id="wn-title">OpenMAD ${wnEsc(d.current||top.version)}</h2>
+        <div class="wn-sub">${sub}</div></div>
+      <div class="wn-body">${body}</div>
+      <div class="wn-foot">
+        ${d.releases_url?`<a href="${wnEsc(d.releases_url)}" target="_blank" rel="noopener">All release notes</a>`:""}
+        <span class="wn-gap"></span>
+        <button class="primary" id="wn-ok">Got it</button></div>
+    </div></div>`;
+  const onKey=e=>{if(e.key==="Escape")close();};
+  const close=()=>{
+    host.innerHTML="";
+    document.removeEventListener("keydown",onKey);
+    if(!manual)fetch("/api/whatsnew/seen",{method:"POST",
+      headers:{"Content-Type":"application/json"},body:"{}"}).catch(()=>{});
+  };
+  document.addEventListener("keydown",onKey);
+  host.querySelector("#wn-ok").onclick=close;
+  host.querySelector(".wn-back").onclick=e=>{if(e.target.classList.contains("wn-back"))close();};
+  host.querySelector("#wn-ok").focus();
+  return true;
+}
+/* Shown at most once per update: the server forgets it once acknowledged. */
+async function checkWhatsNew(){
+  try{const d=await(await fetch("/api/whatsnew")).json();
+    if(d&&d.pending)return showWhatsNew(d,false);}catch(e){}
+  return false;
+}
+async function openWhatsNew(){
+  try{showWhatsNew(await(await fetch("/api/whatsnew?all=1")).json(),true);}catch(e){}
+}
+"""
+
 RAMP_JS = """
 const RAMP = ["--r1","--r2","--r3","--r4","--r5","--r6","--r7","--r8","--r9"];
 function rampVar(t){ if(t<=0) return null;
@@ -2427,7 +2587,7 @@ PAGE_HOME = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenMAD</title>
 <link rel="icon" href="/icon.ico">
-<style>""" + CSS + BOARD_CSS + r"""
+<style>""" + CSS + BOARD_CSS + WHATSNEW_CSS + r"""
 /* The board is drawn at its real size and scaled as one piece, so every
    proportion stays identical to the configurator rather than being re-tuned
    here and drifting out of step.
@@ -2559,7 +2719,7 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 </div>
 <div id="toast"></div>
 <script>
-""" + BOARD_JS + r"""
+""" + BOARD_JS + WHATSNEW_JS + r"""
 /* Drawn once at the default geometry so the page is never empty, then redrawn
    for the board that actually answered. A 60% owner was otherwise shown a 65%
    here regardless of what was plugged in. */
@@ -2627,6 +2787,7 @@ async function check() {
 document.getElementById("open").onclick = () => location.href = "/hud";
 document.getElementById("recheck").onclick = () => { toast("Re-scanning…"); check(); };
 check(); setInterval(check, 3000);
+checkWhatsNew();
 </script>
 </body></html>
 """
@@ -2636,7 +2797,7 @@ PAGE_HUD = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenMAD</title>
 <link rel="icon" href="/icon.ico">
-<style>""" + CSS + r"""
+<style>""" + CSS + WHATSNEW_CSS + r"""
 /* ---- app shell -------------------------------------------------------- */
 /* 268px, not 240: a profile that is both the fallback and the one saved to the
    keyboard carries two badges, and at 240 the pair left the name about 26px to
@@ -2810,12 +2971,19 @@ main { min-width: 0; }
 /* System / Macro / Light Effect sets: a plain wrapping row of square buttons */
 .iconrow { display: flex; flex-wrap: wrap; gap: 9px; justify-content: center; }
 .pk.icon { width: 46px; height: 46px; font-size: 17px; color: var(--ink-2); }
+/* Short words rather than a symbol (Mode+, WASD, Win/Mac): smaller type, and
+   the cell grows rather than clipping. */
+.pk.icon.txt { width: auto; min-width: 46px; padding: 0 8px; font-size: 11.5px;
+               font-weight: 600; }
 .pk.icon:hover { color: #fff; }
 
 /* lighting */
 .modes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 9px; }
-.modes button { padding: 9px 6px; font-size: 12px; white-space: nowrap;
-                overflow: hidden; text-overflow: ellipsis; }
+/* Long effect names wrap. Clipping them did not even ellipsise: a button
+   centres its content, so "2. Monochromatic Constant Brightness" lost both
+   ends and read as "hromatic Constant B". */
+.modes button { padding: 7px 6px; font-size: 12px; line-height: 1.25;
+                white-space: normal; overflow-wrap: anywhere; min-height: 36px; }
 .modes button.on { background: var(--accent); border-color: transparent; color: #fff; }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; }
 .swatches button { width: 34px; height: 34px; border-radius: 8px; padding: 0;
@@ -2998,7 +3166,7 @@ main { min-width: 0; }
 <div class="ctxmenu" id="ctxmenu"></div>
 
 <script>
-""" + RAMP_JS + BOARD_JS + r"""
+""" + RAMP_JS + BOARD_JS + WHATSNEW_JS + r"""
 const $ = s => document.querySelector(s);
 let latest=null, config=null, profiles=[], editing=null, editDoc=null;
 let sel=new Set(), layer=0, tab="Change Key Setting", subtab="Travel";
@@ -3078,32 +3246,79 @@ let view="equipment";
    then, because that is the geometry this driver was developed against. */
 let COLS=15;
 let LAYOUT=LAYOUT_65;
-let POPULATED=null;   /* device calibration mask, or null if it did not answer */
+let POPULATED=null;   /* the board's populated-slot mask, or null if unknown */
 let LAYOUT_GUESSED=false;
 
-/* The drawn layout is a table above; the calibration mask is the firmware's own
-   record of where the switches are. When they disagree the mask wins, because
-   a layout that draws a cap over an empty slot produces exactly the symptoms a
-   board report gets filed for: a key with no colour, no travel and no effect
-   when you edit it, and a real key next to it that nothing can select.
+/* The drawn layout is a table above; the populated mask is the board's own
+   record of where the switches are (calibration flags plus keymap, see
+   Mad68.populated_mask). When they disagree the mask wins, because a layout
+   that draws a cap over an empty slot produces exactly the symptoms a board
+   report gets filed for: a key with no colour, no travel and no effect when
+   you edit it, and a real key next to it that nothing can select.
 
-   Falling back to a plain grid is uglier than a shaped board and always right.
-   It also makes the disagreement visible rather than silent, so an unverified
-   board reports itself instead of looking subtly broken. */
-function layoutFits(layout,mask,cols){
-  if(!mask||!mask.length)return true;
-  return layout.flat().every(([r,c])=>mask[r*cols+c]);
+   Winning used to mean throwing the table away for a plain grid on any
+   disagreement at all. That was right in principle and wrong in practice: the
+   mask was the calibration flags alone, which most boards leave clear, so
+   most boards that sent a report were drawn as a grid under a "layout not
+   known" warning. Now the table is bent to fit instead:
+
+     - a drawn key over an empty slot moves to the nearest real slot the table
+       missed, up to two columns away, keeping its width -- the same cap,
+       wired one column over (the 60%'s RShift once sat a column off like
+       this); with no such slot it is dropped;
+     - a real slot the table does not draw gets a 1u cap in column order,
+       taking the unit from a neighbour 2u or wider so the row keeps its
+       length. An ISO board comes out right this way without a table of its
+       own: the key beside LShift leaves a 1.25u LShift, and the key beside
+       Enter leaves a 1.25u Enter.
+
+   A handful of such corrections is the same board with a regional or
+   revision difference. Past MAX_FIT_CHANGES it is a different board, and the
+   grid -- uglier than a shaped board and always right -- comes back, with the
+   warning, so it reports itself instead of looking subtly broken. */
+const MAX_FIT_CHANGES=6;
+function fitLayout(table,mask,cols){
+  const has=(r,c)=>!!mask[r*cols+c];
+  let changes=0;
+  const out=table.map((src,r)=>{
+    const drawn=new Set(src.map(k=>k[1]));
+    const missing=[];
+    for(let c=0;c<cols;c++)if(has(r,c)&&!drawn.has(c))missing.push(c);
+    let row=[];
+    for(const k of src){
+      if(has(r,k[1])){row.push(k.slice());continue;}
+      changes++;
+      let best=-1, dist=3;
+      missing.forEach((c,j)=>{const d=Math.abs(c-k[1]); if(d<dist){dist=d;best=j;}});
+      if(best>=0){row.push([r,missing[best],k[2]]); missing.splice(best,1);}
+    }
+    row.sort((a,b)=>a[1]-b[1]);
+    for(const c of missing){
+      changes++;
+      let at=row.findIndex(k=>k[1]>c); if(at<0)at=row.length;
+      const donor=[row[at-1],row[at]].filter(k=>k&&k[2]>=2)
+                                     .sort((a,b)=>b[2]-a[2])[0];
+      if(donor)donor[2]=Math.round((donor[2]-1)*100)/100;
+      row.splice(at,0,[r,c,1]);
+    }
+    return row;
+  });
+  return {layout:out, changes};
 }
 function setGeometry(cols,mask){
   cols=+cols||15;
-  const next=Array.isArray(mask)&&mask.length?mask:null;
+  const next=Array.isArray(mask)&&mask.length===cols*5&&mask.some(Boolean)?mask:null;
   const same=cols===COLS&&JSON.stringify(next)===JSON.stringify(POPULATED);
   if(same)return false;
   COLS=cols;
   POPULATED=next;
   const table = (cols===15||cols===14) ? layoutFor(cols) : null;
-  LAYOUT_GUESSED = !!table && !layoutFits(table,POPULATED,cols);
-  LAYOUT = (table && !LAYOUT_GUESSED) ? table : gridLayout(cols);
+  LAYOUT_GUESSED=false;
+  if(!table){LAYOUT=gridLayout(cols); return true;}
+  if(!POPULATED){LAYOUT=table; return true;}
+  const fit=fitLayout(table,POPULATED,cols);
+  LAYOUT_GUESSED=fit.changes>MAX_FIT_CHANGES;
+  LAYOUT=LAYOUT_GUESSED?gridLayout(cols):fit.layout;
   return true;
 }
 /* Matrix index is row-major over the board's own column count, so this has to
@@ -3125,12 +3340,43 @@ Object.assign(KC,{0x00:"",0x01:"",0x28:"Enter",0x29:"Esc",0x2a:"Back Space",0x2b
  0x36:",",0x37:".",0x38:"/",0x39:"Caps Lock",0x46:"Print Screen",0x47:"Scroll Lock",
  0x48:"Pause",0x49:"Insert",0x4a:"Home",0x4b:"Page Up",0x4c:"Delete",0x4d:"End",
  0x4e:"Page Down",0x4f:"Right",0x50:"Left",0x51:"Down",0x52:"Up",0x53:"Num Lock",
- 0x54:"/",0x55:"*",0x56:"-",0x57:"+",0x58:"Enter",0x65:"Menu",
+ /* The two ISO-only keys. Named apart from "\\" so typing a backslash into
+    the picker still means the ANSI key. */
+ 0x32:"ISO #",0x64:"ISO \\",
+ /* Keypad keys say so: a bare "0" or "Enter" here used to be both the main
+    key and the keypad one, and KC_REV, keeping the last of each name, turned
+    a typed or recorded 1 / Enter / - / slash into the keypad key -- which with
+    Num Lock off is End, not 1. */
+ 0x54:"Num /",0x55:"Num *",0x56:"Num -",0x57:"Num +",0x58:"Num Enter",
+ 0x63:"Num .",0x65:"Menu",
  0xe0:"Left Ctrl",0xe1:"Left Shift",0xe2:"Left Alt",0xe3:"Left Win",
  0xe4:"Right Ctrl",0xe5:"Right Shift",0xe6:"Right Alt",0xe7:"Right Win"});
-for(let i=0;i<10;i++)KC[0x59+i]=String(i===9?0:i+1);
+for(let i=0;i<10;i++)KC[0x59+i]="Num "+(i===9?0:i+1);
+for(let i=0;i<12;i++)KC[0x68+i]="F"+(i+13);
 const KC_REV={};
-for(const[k,v]of Object.entries(KC))if(v)KC_REV[v.toLowerCase()]=+k;
+// First name wins, so a name shared by two codes means the lower, main one.
+for(const[k,v]of Object.entries(KC))
+  if(v&&KC_REV[v.toLowerCase()]===undefined)KC_REV[v.toLowerCase()]=+k;
+/* KeyboardEvent.code -> HID usage, for the macro recorder. The code names
+   the physical key, so Shift+1 records 1 rather than "!" (which has no
+   keycode of its own), the keypad and main keys stay apart, and Space,
+   arrows and modifiers are no longer dropped for want of a matching name. */
+const CODE_HID={Enter:0x28,Escape:0x29,Backspace:0x2a,Tab:0x2b,Space:0x2c,
+  Minus:0x2d,Equal:0x2e,BracketLeft:0x2f,BracketRight:0x30,Backslash:0x31,
+  Semicolon:0x33,Quote:0x34,Backquote:0x35,Comma:0x36,Period:0x37,Slash:0x38,
+  CapsLock:0x39,PrintScreen:0x46,ScrollLock:0x47,Pause:0x48,Insert:0x49,
+  Home:0x4a,PageUp:0x4b,Delete:0x4c,End:0x4d,PageDown:0x4e,ArrowRight:0x4f,
+  ArrowLeft:0x50,ArrowDown:0x51,ArrowUp:0x52,NumLock:0x53,NumpadDivide:0x54,
+  NumpadMultiply:0x55,NumpadSubtract:0x56,NumpadAdd:0x57,NumpadEnter:0x58,
+  Numpad0:0x62,NumpadDecimal:0x63,IntlBackslash:0x64,ContextMenu:0x65,
+  ControlLeft:0xe0,ShiftLeft:0xe1,AltLeft:0xe2,MetaLeft:0xe3,
+  ControlRight:0xe4,ShiftRight:0xe5,AltRight:0xe6,MetaRight:0xe7};
+for(let i=0;i<26;i++)CODE_HID["Key"+String.fromCharCode(65+i)]=0x04+i;
+for(let i=1;i<10;i++){CODE_HID["Digit"+i]=0x1d+i;CODE_HID["Numpad"+i]=0x58+i;}
+CODE_HID.Digit0=0x27;
+for(let i=1;i<=24;i++)CODE_HID["F"+i]=i<=12?0x39+i:0x5b+i;
+const eventKey=e=>CODE_HID[e.code]??
+  parseKey(e.key.length===1?e.key.toUpperCase():e.key);
 /* System / media keys. These are the HID consumer and system usages QMK exposes
    in its basic keycode range, which is what `Tu.system = 0x7c` and the vendor's
    System tab are driving. [glyph, tooltip, keycode] */
@@ -3140,10 +3386,10 @@ const SYSTEM_KEYS=[
   ["⌕","Search",0xB4],          ["⌂","Browser Home",0xB5],
   ["⇦","Browser Back",0xB6],    ["⇨","Browser Forward",0xB7],
   ["⊙","Browser Stop",0xB8],    ["↻","Refresh",0xB9],
-  ["⚑","Favourites",0xBA],      ["☼","Brightness +",0xBD],
-  ["☀","Brightness −",0xBE],
+  ["⚑","Favourites",0xBA],      ["☼+","Screen brightness +",0xBD],
+  ["☼−","Screen brightness −",0xBE],
   ["⏮","Previous Track",0xAC],  ["⏭","Next Track",0xAB],
-  ["ὐ7","Mute",0xA8],           ["▶","Volume +",0xA9],
+  ["Mute","Mute",0xA8],           ["▶","Volume +",0xA9],
   ["◀","Volume −",0xAA],   ["⏹","Stop",0xAD],
   ["⏯","Play / Pause",0xAE],    ["⏩","Fast Forward",0xBB],
   ["⏪","Rewind",0xBC],          ["⏏","Eject",0xB0],
@@ -3151,35 +3397,92 @@ const SYSTEM_KEYS=[
   ["☆","Wake",0xA7],
 ];
 
-/* RGB controls. `Tu.light = 0x78` puts these in the 0x78xx range, matching
-   QMK's lighting keycodes. The nine here are the ones the stock UI offers. */
+/* RGB controls, from the stock UI's Light Effect list (ConfigPage-8DLKiHxJ.js,
+   list `zt`): `Tu.light = 0x78` with low bytes 0x20-0x2A, QMK's RGB_TOG ..
+   RGB_SPD. The factory Fn layer of a MAD68 HE holds exactly these. OpenMAD
+   1.1.4 and earlier used 0x7800-0x780A here, which are QMK's single-colour
+   backlight keys and do nothing on these boards: see LEGACY_RGB. */
 const RGB_KEYS=[
-  ["⏻","Turn RGB Lighting On or Off",0x7800],
-  ["⇦","Next RGB Mode",0x7801],
-  ["⇨","Previous RGB Mode",0x7802],
-  ["⊕","Increase Color Hue",0x7803],
-  ["⊖","Decrease Hue",0x7804],
-  ["☼","Increase Brightness",0x7807],
-  ["☀","Decrease Brightness",0x7808],
-  ["≫","Increase RGB effect speed",0x7809],
-  ["≪","Decrease the RGB effect speed",0x780A],
+  ["RGB","RGB lighting on / off",0x7820],
+  ["Mode+","Next RGB mode",0x7821],
+  ["Mode−","Previous RGB mode",0x7822],
+  ["Hue+","RGB hue +",0x7823],
+  ["Hue−","RGB hue −",0x7824],
+  ["Bri+","RGB brightness +",0x7827],
+  ["Bri−","RGB brightness −",0x7828],
+  ["Spd+","RGB effect speed +",0x7829],
+  ["Spd−","RGB effect speed −",0x782A],
 ];
+/* Offered by the stock UI for the NANO68 boards only. */
+const SIDE_KEYS=[
+  ["◐+","Side light brightness +",0x7E1A], ["◐−","Side light brightness −",0x7E1B],
+  ["»+","Side light speed +",0x7E1C],      ["»−","Side light speed −",0x7E1D],
+  ["▸+","Next side light mode",0x7E1E],    ["▸−","Previous side light mode",0x7E1F],
+  ["●+","Next side light colour",0x7E20],  ["●−","Previous side light colour",0x7E21],
+];
+/* The stock UI's Expand list (`Wt`): layer keys, mouse keys, the two macOS
+   keys and the firmware's own toggles (`Tu.kbAndUser = 0x7E`). */
+const EXPAND_KEYS=[
+  ["▽","Transparent: use the key from the next lower layer",0x0001],
+  ["Fn1","Win Fn: hold for the Fn1 layer",0x5221],
+  ["Fn3","Mac Fn: hold for the Fn3 layer",0x5223],
+  ["↑","Mouse up",0xCD], ["↓","Mouse down",0xCE],
+  ["←","Mouse left",0xCF], ["→","Mouse right",0xD0],
+  ["L","Mouse button 1 (left)",0xD1], ["R","Mouse button 2 (right)",0xD2],
+  ["M","Mouse button 3 (middle)",0xD3], ["B4","Mouse button 4",0xD4],
+  ["B5","Mouse button 5",0xD5],
+  ["⇞","Mouse wheel up",0xD9], ["⇟","Mouse wheel down",0xDA],
+  ["⇠","Mouse wheel left",0xDB], ["⇢","Mouse wheel right",0xDC],
+  ["⧉","Mission Control (macOS)",0xC1], ["⊞","Launchpad (macOS)",0xC2],
+  ["WASD","Swap WASD and the arrow keys",0x7E01],
+  ["Win/Mac","Switch between Windows and Mac mode",0x7E02],
+  ["WinLock","Lock the Windows key",0x7E03],
+  ["6KRO","Switch between N-key and 6-key rollover",0x7E04],
+];
+const LEGACY_RGB=new Set([0x7800,0x7801,0x7802,0x7803,0x7804,0x7807,0x7808,0x7809,0x780A]);
+/* Named for display only, never offered: saturation is QMK's but the stock UI
+   leaves it out. */
+const EXTRA_NAMES={0x7825:["Sat+","RGB saturation +"],0x7826:["Sat−","RGB saturation −"]};
+const isNano=()=>/NANO\s*68/i.test((config&&config.board)||"");
 
 const hexToObj=h=>({r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),
                     b:parseInt(h.slice(5,7),16)});
 
+/* [glyph, description] for every non-basic key we know, or null. */
+function kcInfo(kc){
+  if(kc>=0x5220&&kc<=0x523f)return ["Fn"+(kc-0x5220),`Hold for the Fn${kc-0x5220} layer`];
+  if(kc>=0x7700&&kc<=0x770f)return ["M"+(kc-0x7700+1),`Macro M${kc-0x7700+1}`];
+  if(LEGACY_RGB.has(kc))return ["⚠",
+    "Dead RGB key from an older OpenMAD version: use the repair button above the keyboard"];
+  const hit=[...RGB_KEYS,...SIDE_KEYS,...EXPAND_KEYS,...SYSTEM_KEYS].find(x=>x[2]===kc);
+  if(hit)return [hit[0],hit[1]];
+  return EXTRA_NAMES[kc]||null;
+}
 function kcName(kc){
-  if(kc>=0x5220&&kc<=0x523f)return "Fn"+(kc-0x5220);
-  if(kc>=0x7700&&kc<=0x770f)return "M"+(kc-0x7700+1);
-  const rgb=RGB_KEYS.find(x=>x[2]===kc); if(rgb)return rgb[0];
-  const sys=SYSTEM_KEYS.find(x=>x[2]===kc); if(sys)return sys[0];
+  const info=kc>0x01?kcInfo(kc):null; if(info)return info[0];
   return KC[kc]!==undefined?KC[kc]:("0x"+Number(kc).toString(16));
+}
+/* The longer description, for a tooltip. */
+function kcTitle(kc){
+  const info=kc>0x01?kcInfo(kc):null; if(info)return info[1];
+  if(kc===0x01)return "Transparent: uses the key from the next lower layer";
+  return KC[kc]?KC[kc]:("0x"+Number(kc).toString(16).padStart(4,"0"));
+}
+/* Keys on any layer still holding one of LEGACY_RGB's dead codes. */
+function legacyRgbCount(){
+  let n=0;
+  for(const L of (config&&config.layers)||[])
+    for(const row of L||[]) for(const cell of row||[])
+      if(cell&&LEGACY_RGB.has(cell.kc))n++;
+  return n;
 }
 function parseKey(s){
   if(!s)return null; s=s.trim();
   if(/^0x[0-9a-f]+$/i.test(s))return parseInt(s,16);
+  // Names before bare numbers: "1" is the 1 key, not keycode 1 (transparent).
+  const v=KC_REV[s.toLowerCase()]; if(v!==undefined)return v;
   if(/^\d+$/.test(s))return parseInt(s,10);
-  const v=KC_REV[s.toLowerCase()]; return v===undefined?null:v;
+  return null;
 }
 
 /* Lighting effects, taken verbatim from the stock web app's own table
@@ -3392,15 +3695,21 @@ function firstSel(){return sel.size?[...sel][0]:null;}
 /* Dual legends, as the stock app prints them on the caps. */
 const LEGEND={0x1e:"!1",0x1f:"@2",0x20:"#3",0x21:"$4",0x22:"%5",0x23:"^6",0x24:"&7",
  0x25:"*8",0x26:"(9",0x27:")0",0x2d:"_-",0x2e:"+=",0x2f:"{[",0x30:"}]",0x31:"|\\",
- 0x33:":;",0x34:"\"'",0x35:"~`",0x36:"<,",0x37:">.",0x38:"?/"};
-function keyLabel(i){
+ 0x33:":;",0x34:"\"'",0x35:"~`",0x36:"<,",0x37:">.",0x38:"?/",
+ 0x32:"~#",0x64:"|\\"};
+function keyCell(i){
   const L=config&&config.layers&&config.layers[layer];
-  if(!L)return "";
+  if(!L)return null;
   const [r,c]=rc(i);
-  const cell=L[r]&&L[r][c];
+  return (L[r]&&L[r][c])||null;
+}
+function keyLabel(i){
+  const cell=keyCell(i);
   if(!cell)return "";
   return LEGEND[cell.kc]||kcName(cell.kc);
 }
+const attrEsc=s=>String(s).replace(/&/g,"&amp;").replace(/"/g,"&quot;")
+  .replace(/</g,"&lt;").replace(/>/g,"&gt;");
 function boardHTML(mode){
   const rows=LAYOUT.map(row=>{
     const caps=row.map(([r,c,w])=>{
@@ -3427,8 +3736,12 @@ function boardHTML(mode){
       }
       // Absolute width per key unit, so the board never resizes with content.
       const px=`calc(var(--u) * ${w} - var(--kgap))`;
+      // On the key-binding tab the glyphs can be terse (RGB, mouse, vendor
+      // keys), so each cap says in full what it is bound to.
+      const cell=mode==="keys"?keyCell(i):null;
+      const tip=cell?` title="${attrEsc(kcTitle(cell.kc))}"`:"";
       return `<div class="kcap${sel.has(i)?" sel":""}${mode==="perf"?" perf":""}"
-        data-i="${i}" style="width:${px}">${inner}</div>`;
+        data-i="${i}" style="width:${px}"${tip}>${inner}</div>`;
     }).join("");
     return `<div class="krow">${caps}</div>`;
   }).join("");
@@ -3692,19 +4005,31 @@ function pageHTML(){
       <div class="pk" data-kc="${0x63}">.</div>
     </div>`;
 
+    const iconRow=keys=>`<div class="picker"><div class="iconrow">${keys.map(([g,t,kc])=>
+      `<div class="pk icon${[...g].length>2?" txt":""}" data-kc="${kc}"
+         title="${attrEsc(t)}">${g}</div>`).join("")}
+      </div></div>`;
+    const legacy=legacyRgbCount();
     return `<div id="kmbanner"></div>
+      ${legacy?`<div class="kmnote warn2" id="rgbfix"><span class="kmicon">&#9888;</span>
+        <div class="kmbody"><b>${legacy} key${legacy>1?"s are":" is"} bound to a dead RGB code.</b>
+          OpenMAD 1.1.4 and earlier gave its RGB keys the wrong codes, so the keyboard
+          ignores them (they show as &#9888;). Repair rewrites them to the codes the
+          keyboard uses, on the board and in your saved profiles.
+          ${config.writes_allowed?`<div class="row">
+            <button class="primary" id="rgb-repair">Repair RGB keys</button></div>`:""}
+        </div></div>`:""}
       <div class="center">${boardHTML("keys")}</div>
       ${layerBar(["Normal Layer","FN1","FN2(Mac)","FN3"])}
       <div class="subtabs">${["Keyboard Key","System","Macro Key","Light Effect","Expand"]
-        .map(s=>`<button data-pick="${s}" class="${s===pickTab?"on":""}"
-          ${s==="Expand"?'disabled title="not implemented"':""}>${s}</button>`).join("")}</div>
+        .map(s=>`<button data-pick="${s}" class="${s===pickTab?"on":""}">${s}</button>`).join("")}</div>
       ${pickTab==="Keyboard Key"
         ? `<div class="picker"><div class="pkblocks">
              <div>${block(main)}</div><div>${block(nav)}</div>${np}</div></div>`
         : pickTab==="System"
-        ? `<div class="picker"><div class="iconrow">${SYSTEM_KEYS.map(([g,t,kc])=>
-             `<div class="pk icon" data-kc="${kc}" title="${t}">${g}</div>`).join("")}
-           </div></div>`
+        ? iconRow(SYSTEM_KEYS)
+        : pickTab==="Expand"
+        ? iconRow(EXPAND_KEYS)
         : pickTab==="Macro Key"
         ? `<div class="picker"><div class="iconrow">${
              Array.from({length:16},(_,i)=>
@@ -3716,9 +4041,7 @@ function pageHTML(){
            <div class="sub center" style="margin-top:12px">
              Binds one of the 16 onboard macros to the selected key. Record them
              on the Macro Setting tab.</div></div>`
-        : `<div class="picker"><div class="iconrow">${RGB_KEYS.map(([g,t,kc])=>
-             `<div class="pk icon" data-kc="${kc}" title="${t}">${g}</div>`).join("")}
-           </div></div>`}
+        : iconRow(isNano()?[...RGB_KEYS,...SIDE_KEYS]:RGB_KEYS)}
       <div class="sub center" style="margin-top:12px">
         Select a key on the board above, then click its new binding here.</div>`;
   }
@@ -3889,7 +4212,7 @@ function pageHTML(){
         <div class="sub" style="margin-top:12px">Between the two, press every key
           fully down and let it return, so the firmware sees each switch's range.</div>
         <div class="row" style="margin-top:22px">
-          <span class="pill">calibrated keys: ${latest?latest.calibrated:"—"} / 75</span></div>
+          <span class="pill">calibrated keys: ${latest?latest.calibrated:"—"} / ${populated().length}</span></div>
       </div>`;
     } else {
       const item=(id,name,desc,on)=>`<div class="toggle-item">
@@ -4417,6 +4740,14 @@ function wirePage(root){
 
   if(tab==="Change Key Setting"){
     drawKeymapNote();
+    if(el("rgb-repair"))el("rgb-repair").onclick=async()=>{
+      el("rgb-repair").disabled=true;
+      try{
+        const r=await post("/api/keymap/repair-rgb",{});
+        const p=r.profiles.length;
+        toast(`repaired ${r.keys} key${r.keys===1?"":"s"}`+
+              (p?` and ${p} saved profile${p===1?"":"s"}`:""));
+      }finally{await loadConfig(); draw();}};
     root.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>{
       pickTab=b.dataset.pick; draw();});
     root.querySelectorAll("[data-kc]").forEach(b=>b.onclick=async()=>{
@@ -4424,7 +4755,10 @@ function wirePage(root){
       if(i===null){toast("select a key on the board first",true);return;}
       // The profile name goes along so the edit is mirrored into its stored
       // keymap, not just written to the board.
-      await post("/api/keycode",{layer,row:Math.floor(i/15),col:i%15,
+      // rc(), not i/15: on a 14-wide board the hard-coded 15 named a
+      // different key in every row after the first.
+      const [row,col]=rc(i);
+      await post("/api/keycode",{layer,row,col,
                                  keycode:+b.dataset.kc,profile:editing});
       toast("key reassigned"); await loadConfig(); draw();});
   }
@@ -4488,7 +4822,7 @@ function wirePage(root){
         await patchProfile({
           key_colors_keys:targetKeys().map(i=>({index:i,r,g,b})),
           light:{...li,effect:1,r,g,b,brightness:+val("li-bright")}});
-        toast(`coloured ${sel.size||75} key(s)`);
+        toast(`coloured ${targetKeys().length} key(s)`);
       }else{
         // Every other colour-capable effect takes a single colour from the
         // LightInfo packet. Recolour it in place; hijacking the effect back to
@@ -4704,8 +5038,8 @@ function wirePage(root){
         ({2:"SOCD",3:"SOCD_KEY1",4:"SOCD_KEY2",5:"SOCD_BALANCE"})[+(val("ak-prio")||2)];
       await patchProfile({advanced_key:{index:free,mode:modeName,id:0,
         rs_apc_lv:+val("ak-apc"),gapc_sw:0,rt_sw:1,
-        key1_row:Math.floor(k1/15),key1_col:k1%15,
-        key2_row:Math.floor(k2/15),key2_col:k2%15,layer:0}});
+        key1_row:rc(k1)[0],key1_col:rc(k1)[1],
+        key2_row:rc(k2)[0],key2_col:rc(k2)[1],layer:0}});
       akK1=akK2=null; pickTarget=null;
       toast("advanced key added");draw();});
     root.querySelectorAll("[data-akdel]").forEach(b=>b.onclick=async()=>{
@@ -4863,10 +5197,12 @@ function wirePage(root){
 addEventListener("keydown",e=>{
   if(!recording||tab!=="Macro Setting")return;
   e.preventDefault();
+  // Holding a key repeats keydown; the macro wants the one press.
+  if(e.repeat)return;
   const now=performance.now(),dt=Math.round(now-recLast);recLast=now;
   if(macroSteps.length&&dt>5)macroSteps.push({kind:"delay",delay_ms:dt});
-  const kc=parseKey(e.key.length===1?e.key.toUpperCase():e.key);
-  if(kc!==null)macroSteps.push({kind:"down",keycode:kc});
+  const kc=eventKey(e);
+  if(kc!==null&&kc!==undefined)macroSteps.push({kind:"down",keycode:kc});
   draw();
 });
 addEventListener("keyup",e=>{
@@ -4874,8 +5210,8 @@ addEventListener("keyup",e=>{
   e.preventDefault();
   const now=performance.now(),dt=Math.round(now-recLast);recLast=now;
   if(dt>5)macroSteps.push({kind:"delay",delay_ms:dt});
-  const kc=parseKey(e.key.length===1?e.key.toUpperCase():e.key);
-  if(kc!==null)macroSteps.push({kind:"up",keycode:kc});
+  const kc=eventKey(e);
+  if(kc!==null&&kc!==undefined)macroSteps.push({kind:"up",keycode:kc});
   draw();
 });
 
@@ -4914,6 +5250,7 @@ function openSettings(){
       <label class="f"><input type="checkbox" id="set-updates"> Check for updates on startup</label></div>
     <div class="row" style="margin-top:18px">
       <button id="set-check">Check for updates now</button>
+      <button id="set-whatsnew">What's new</button>
       <span class="sub" id="set-ver"></span></div>
 
     <h3 style="margin:26px 0 8px">Profiles</h3>
@@ -4949,6 +5286,7 @@ function openSettings(){
       ? (u.update?`update available: ${u.latest}`:`up to date (${u.current})`)
       : "could not reach GitHub";
     if(u.update)showUpdate(u);};
+  q("set-whatsnew").onclick=openWhatsNew;
   q("set-export-all").onclick=async()=>{
     const r=await post("/api/profile/export",{});
     toast(r.saved?`exported ${r.count} profile(s)`:"export cancelled");};
@@ -5092,9 +5430,14 @@ function showUpdate(u){
     on("up-install",async()=>{
       render({state:"installing"});
       // The app quits about a second after this returns, so there is no reply
-      // to wait for and no further UI to draw.
+      // to wait for. What there is to wait for is the new version: the
+      // updater restarts the app, the app serves this page again, and this
+      // tab reloads into it -- which is where What's new is shown. Without
+      // the reload the tab kept running the old page's code against the new
+      // server, and the tray would open a second tab to show the notes.
       try{ await post("/api/update/install",{}); }
-      catch(e){ render({state:"error",error:String(e.message||e)}); }
+      catch(e){ render({state:"error",error:String(e.message||e)}); return; }
+      awaitRestart();
     });
   };
 
@@ -5116,9 +5459,31 @@ function showUpdate(u){
   }).catch(()=>{});
 }
 
+/* Reload once the app has gone away and come back. "Gone away" first, so a
+   server that has not shut down yet is not mistaken for the new one; a
+   different build stamp also counts, in case the restart was quicker than a
+   poll. Gives up after ten minutes, leaving the "installing" note up. */
+async function awaitRestart(){
+  let before=null, down=false;
+  try{before=(await(await fetch("/api/version",{cache:"no-store"})).json()).build;}
+  catch(e){down=true;}
+  const deadline=Date.now()+600000;
+  const poll=async()=>{
+    if(Date.now()>deadline)return;
+    try{
+      const v=await(await fetch("/api/version",{cache:"no-store"})).json();
+      if(down||(before&&v.build!==before)){location.reload();return;}
+    }catch(e){down=true;}
+    setTimeout(poll,1500);
+  };
+  setTimeout(poll,1500);
+}
+
 /* Startup check. Silent unless there is something to report -- an "up to date"
-   popup on every launch is noise. */
+   popup on every launch is noise. What's new goes first: right after an update
+   there is nothing newer to offer, and two dialogs at once is one too many. */
 (async()=>{try{
+  if(await checkWhatsNew())return;
   const s2=await(await fetch("/api/settings")).json();
   if(!s2.check_updates)return;
   const u=await(await fetch("/api/update-check")).json();

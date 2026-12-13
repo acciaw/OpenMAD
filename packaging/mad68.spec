@@ -40,6 +40,40 @@ REPO = Path(SPECPATH).parent
 _ini = configparser.ConfigParser()
 _ini.read(REPO / "version.ini", encoding="utf-8")
 APP_NAME = _ini.get("app", "name", fallback="OpenMAD")
+APP_VERSION = _ini.get("app", "version", fallback="0.0.0")
+PUBLISHER = _ini.get("app", "publisher", fallback="")
+APP_URL = _ini.get("app", "url", fallback="")
+
+# A Windows version resource: what Explorer shows under Properties > Details.
+# Without one the exe is an anonymous, unsigned PyInstaller launcher, which is
+# exactly the profile machine-learning detections such as Defender's
+# "Trojan:Win32/Wacatac.B!ml" flag on sight. Naming the file and who made it
+# does not make that impossible, but anonymous binaries are flagged far more.
+from PyInstaller.utils.win32.versioninfo import (  # noqa: E402
+    FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo,
+    VarStruct, VSVersionInfo,
+)
+
+_v = tuple((list(map(int, APP_VERSION.split(".")[:3])) + [0, 0, 0, 0])[:4])
+VERSION_INFO = VSVersionInfo(
+    ffi=FixedFileInfo(filevers=_v, prodvers=_v, mask=0x3F, flags=0x0,
+                      OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+    kids=[
+        StringFileInfo([StringTable("040904B0", [
+            StringStruct("CompanyName", PUBLISHER or APP_NAME),
+            StringStruct("FileDescription",
+                         f"{APP_NAME} - configurator for Madlions HE keyboards"),
+            StringStruct("FileVersion", APP_VERSION),
+            StringStruct("InternalName", APP_NAME),
+            StringStruct("LegalCopyright",
+                         f"(c) {PUBLISHER or APP_NAME}, GNU GPL v3"),
+            StringStruct("OriginalFilename", f"{APP_NAME}.exe"),
+            StringStruct("ProductName", APP_NAME),
+            StringStruct("ProductVersion", APP_VERSION),
+        ])]),
+        VarFileInfo([VarStruct("Translation", [0x0409, 1200])]),
+    ],
+)
 
 a = Analysis(
     [str(REPO / "tools" / "tray.py")],
@@ -55,6 +89,10 @@ a = Analysis(
         # Identity is read from this at runtime, so it has to travel
         # with the executable.
         (str(REPO / "version.ini"), "."),
+        # What's new reads the release notes from here after an update
+        # (mad68.changelog), so they ship with the build rather than being
+        # fetched from GitHub by an app that may be offline.
+        (str(REPO / "CHANGELOG.md"), "."),
         # Optional branding. PyInstaller errors on a missing datas path,
         # so only include it once the folder has something in it.
         *([(str(REPO / "assets"), "assets")]
@@ -91,6 +129,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    version=VERSION_INFO,
     icon=str(REPO / "assets" / "icon.ico")
     if (REPO / "assets" / "icon.ico").exists() else None,
 )

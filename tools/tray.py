@@ -5,8 +5,12 @@ Runs the app-aware profile switcher in the background and exposes it from the
 tray: current profile, manual override, auto-switch toggle, and a live view of
 what the foreground window resolved to.
 
-    python tools/tray.py                # normal
+    python tools/tray.py                # normal: tray icon, and open the configurator
+    python tools/tray.py --background   # tray icon only (what start-at-sign-in runs)
     python tools/tray.py --dry-run      # watch and log decisions, write nothing
+
+Only one copy runs per Windows session. Starting it again while it is running
+opens the configurator of the copy already running, then exits.
 
 The icon comes from assets/icon.ico when present. A corner dot marks the
 switcher's state: none when auto-switching is on, amber when paused, red on
@@ -28,8 +32,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import pystray  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from mad68 import devices  # noqa: E402
+from mad68 import changelog, devices  # noqa: E402
 from mad68.paths import assets_dir, data_dir, seed_user_data  # noqa: E402
+from mad68.version import APP_VERSION  # noqa: E402
 from mad68.switcher import (  # noqa: E402
     SwitchEvent,
     Switcher,
@@ -96,6 +101,61 @@ def stop_stale_server(port: int) -> None:
             return
 
 
+# One OpenMAD per Windows session. A second copy has nothing to add, and does
+# harm: two switchers fight over the keyboard, and opening the configurator
+# from the second one shuts the first one's server down (stop_stale_server),
+# which takes that whole process with it. 1.1.x installs started two copies at
+# every sign-in -- a Startup-folder shortcut and a Run key -- and a second
+# launch by hand was common too, since a tray-only app looks as if it did not
+# start (Windows 11 hides new tray icons behind the ^ arrow).
+_INSTANCE_MUTEX = "Local\\OpenMAD.Tray"
+# Set by a later launch to ask the running copy to open its configurator.
+_SHOW_EVENT = "Local\\OpenMAD.Show"
+_ERROR_ALREADY_EXISTS = 183
+
+
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.CreateEventW.restype = wintypes.HANDLE
+    k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL,
+                                 wintypes.LPCWSTR]
+    k32.SetEvent.argtypes = [wintypes.HANDLE]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    return ctypes, k32
+
+
+def claim_instance(show_running: bool):
+    """Become the one running copy, or hand over to the one already running.
+
+    Returns the show event to watch when this is the first copy. Returns None
+    when another copy holds the mutex; with show_running it is first asked to
+    open its configurator, which is what someone launching the app again wants.
+    The mutex handle is kept for the life of the process on purpose: Windows
+    releases it when the process ends, however it ends.
+    """
+    try:
+        ctypes, k32 = _kernel32()
+    except (ImportError, OSError, AttributeError):
+        return 0  # not Windows: no guard, but not "already running" either
+    mutex = k32.CreateMutexW(None, False, _INSTANCE_MUTEX)
+    already = ctypes.get_last_error() == _ERROR_ALREADY_EXISTS
+    event = k32.CreateEventW(None, False, False, _SHOW_EVENT)  # auto-reset
+    if already:
+        if show_running and event:
+            k32.SetEvent(event)
+        return None
+    _INSTANCE_HANDLES.append(mutex)
+    return event or 0
+
+
+_INSTANCE_HANDLES: list = []
+
+
 COLOURS = {
     "active": (56, 142, 60),   # green  - auto-switching on
     "paused": (245, 152, 32),  # amber  - paused
@@ -150,7 +210,17 @@ def make_icon(state: str) -> Image.Image:
 
 
 class TrayApp:
-    def __init__(self, dry_run: bool = False):
+    def __init__(self, dry_run: bool = False, just_updated: bool = False,
+                 background: bool = False, show_event: int = 0):
+        # True on the first run after an update, which is when What's new is
+        # shown. Decided by main() before anything here can create
+        # switcher.json, which is part of how that is worked out.
+        self.just_updated = just_updated
+        # Started at sign-in: stay in the tray. Started by hand: open the
+        # configurator, or the launch looks as if nothing happened.
+        self.background = background
+        # Signalled by a later launch asking this copy to open its window.
+        self._show_event = show_event
         self._cfg_mtime = 0.0
         self.config = self._load_config()
         self.state = "active" if self.config.enabled else "paused"
@@ -406,72 +476,110 @@ class TrayApp:
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _open_hud(self, _icon=None, _item=None) -> None:
-        """Launch the local server if needed, then open the home page.
+    def _ensure_server(self, announce: bool = True) -> bool:
+        """Start the configurator's server unless one is already current.
 
-        Marked as the menu default, so a double-click on the tray icon opens it
-        too. The home page detects the keyboard and links through to the HUD.
-
+        True once something of ours is serving the current code on HUD_PORT.
         Safe to run alongside the switcher: Windows delivers input reports to
         every open HID handle, and reply matching is channel- and sub-command
-        aware, so the two processes do not confuse each other's replies.
+        aware, so the two do not confuse each other's replies.
         """
-        url = f"http://127.0.0.1:{HUD_PORT}/"
+        # Already serving from this process: nothing to start.
+        if self._httpd is not None:
+            return True
 
-        def go() -> None:
-            # Already serving from this process: nothing to start, open at once.
-            if self._httpd is not None:
-                webbrowser.open(url)
-                return
+        # "Something is listening" is not good enough. A server started
+        # before the code changed keeps its page and settings in memory for
+        # as long as it runs, so reusing it silently serves stale UI and
+        # stale configuration. Compare build stamps and replace it if it
+        # does not match what this process would produce.
+        if server_is_current(HUD_PORT):
+            return True
 
-            # "Something is listening" is not good enough. A server started
-            # before the code changed keeps its page and settings in memory for
-            # as long as it runs, so reusing it silently serves stale UI and
-            # stale configuration. Compare build stamps and replace it if it
-            # does not match what this process would produce.
-            if server_is_current(HUD_PORT):
-                webbrowser.open(url)
-                self.last_note = f"configurator at {url}"
-                self._refresh()
-                return
-
-            self.last_note = "starting the configurator..."
-            self._refresh()
+        self.last_note = "starting the configurator..."
+        self._refresh()
+        if announce:
             try:
                 self.icon.notify("Starting the configurator...", "OpenMAD")
             except Exception:
                 # Balloon notifications are not available on every desktop.
                 pass
-            stop_stale_server(HUD_PORT)
+        stop_stale_server(HUD_PORT)
 
-            # Served from this process rather than a second one. Spawning a
-            # fresh interpreter meant paying for process creation, importing
-            # everything again and opening the device again before the port
-            # even bound, which is where the five to ten second wait came from.
-            # Everything needed is already loaded here.
-            try:
-                from mad68 import hud as _hud
-                from mad68.hud import serve
-                # Installing an update has to close this process before the
-                # installer can replace OpenMAD.exe. Quitting properly, rather
-                # than the module's hard-exit fallback, stops the switcher and
-                # releases the keyboard first.
-                _hud.EXIT_HOOK = self._quit
-                httpd, sampler = serve(PROFILE_DIR, port=HUD_PORT)
-            except Exception as exc:
-                self.state = "error"
-                self.last_note = f"could not start the configurator: {exc}"
-                self._refresh()
+        # Served from this process rather than a second one. Spawning a
+        # fresh interpreter meant paying for process creation, importing
+        # everything again and opening the device again before the port
+        # even bound, which is where the five to ten second wait came from.
+        # Everything needed is already loaded here.
+        try:
+            from mad68 import hud as _hud
+            from mad68.hud import serve
+            # Installing an update has to close this process before the
+            # installer can replace OpenMAD.exe. Quitting properly, rather
+            # than the module's hard-exit fallback, stops the switcher and
+            # releases the keyboard first.
+            _hud.EXIT_HOOK = self._quit
+            httpd, sampler = serve(PROFILE_DIR, port=HUD_PORT)
+        except Exception as exc:
+            self.state = "error"
+            self.last_note = f"could not start the configurator: {exc}"
+            self._refresh()
+            return False
+
+        self._httpd, self._sampler = httpd, sampler
+        threading.Thread(target=httpd.serve_forever, daemon=True,
+                         name="hud-server").start()
+        return True
+
+    def _open_hud(self, _icon=None, _item=None) -> None:
+        """Launch the local server if needed, then open the home page.
+
+        Marked as the menu default, so a double-click on the tray icon opens it
+        too. The home page detects the keyboard and links through to the HUD.
+        """
+        url = f"http://127.0.0.1:{HUD_PORT}/"
+
+        def go() -> None:
+            if not self._ensure_server():
                 return
-
-            self._httpd, self._sampler = httpd, sampler
-            threading.Thread(target=httpd.serve_forever, daemon=True,
-                             name="hud-server").start()
             webbrowser.open(url)
             self.last_note = f"configurator at {url}"
             self._refresh()
 
         threading.Thread(target=go, daemon=True).start()
+
+    def _announce_update(self) -> None:
+        """First run after an update: show What's new.
+
+        The window lives in the configurator, so the server is started straight
+        away. A configurator tab left open across the update notices the
+        restart, reloads and asks for the notes by itself, and a second tab
+        would only repeat them -- so the browser is opened only if no page has
+        asked within a few seconds. Either way the server forgets the notes
+        once they are dismissed, so they are shown once.
+        """
+        self._stop.wait(1.5)  # let the icon settle before the balloon
+        if self._stop.is_set():
+            return
+        if not changelog.pending(DATA_DIR).get("pending"):
+            return
+        try:
+            self.icon.notify(f"OpenMAD was updated to {APP_VERSION}.",
+                             "OpenMAD updated")
+        except Exception:
+            pass  # balloon notifications are not available on every desktop
+        if not self._ensure_server(announce=False):
+            return
+        try:
+            from mad68.hud import WHATSNEW_REQUESTED
+            asked = WHATSNEW_REQUESTED.wait(8.0)
+        except Exception:
+            asked = False
+        if self._stop.is_set() or asked:
+            return
+        webbrowser.open(f"http://127.0.0.1:{HUD_PORT}/")
+        self.last_note = f"updated to {APP_VERSION}"
+        self._refresh()
 
     def _make_apply(self, name: str):
         def handler(_icon=None, _item=None) -> None:
@@ -590,6 +698,26 @@ class TrayApp:
         self._thread.start()
         threading.Thread(target=self._check_for_update, daemon=True,
                          name="update-check").start()
+        if self.just_updated:
+            # Opens What's new, which is the configurator; a second tab from
+            # the branch below would only repeat it.
+            threading.Thread(target=self._announce_update, daemon=True,
+                             name="whats-new").start()
+        elif not self.background:
+            self._open_hud()
+        if self._show_event:
+            threading.Thread(target=self._watch_show_requests, daemon=True,
+                             name="show-requests").start()
+
+    def _watch_show_requests(self) -> None:
+        """Open the configurator whenever another launch asks for it."""
+        try:
+            _ctypes, k32 = _kernel32()
+        except (ImportError, OSError, AttributeError):
+            return
+        while not self._stop.is_set():
+            if k32.WaitForSingleObject(self._show_event, 500) == 0:  # WAIT_OBJECT_0
+                self._open_hud()
 
     def run(self) -> None:
         self.icon.run(setup=self._setup)
@@ -600,18 +728,40 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true",
                     help="log switching decisions without writing to the keyboard")
+    ap.add_argument("--background", action="store_true",
+                    help="start in the tray without opening the configurator "
+                         "(what start-at-sign-in uses)")
     args = ap.parse_args()
 
     if sys.platform != "win32":
         print("the tray app requires Windows", file=sys.stderr)
         return 2
 
+    show_event = claim_instance(show_running=not args.background)
+    if show_event is None:
+        print("OpenMAD is already running"
+              + ("" if args.background else "; asked it to open the configurator"))
+        return 0
+    # Start-at-sign-in entries written by 1.1.x have no --background, and
+    # would now open the configurator at every sign-in. Bring the entry up to
+    # date; the installer does the same for its own.
+    try:
+        from mad68 import settings as _settings
+        _settings.refresh_start_at_login()
+    except Exception:
+        pass
+
     print(f"profiles: {PROFILE_DIR}")
     print(f"config:   {CONFIG_PATH}")
     print(f"log:      {LOG_PATH}")
     if args.dry_run:
         print("DRY RUN: no writes will be issued")
-    TrayApp(dry_run=args.dry_run).run()
+    # Before TrayApp: constructing it creates switcher.json on a fresh install,
+    # and whether that file already existed is how an upgrade from a version
+    # that never recorded itself is told apart from a first install.
+    just_updated = changelog.note_startup(DATA_DIR)
+    TrayApp(dry_run=args.dry_run, just_updated=just_updated,
+            background=args.background, show_event=show_event).run()
     return 0
 
 

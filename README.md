@@ -27,8 +27,43 @@ Download `OpenMAD-Setup-x.y.z.exe` from the releases page and run it. It install
 per-user and never asks for admin rights (the keyboard is reached over raw HID,
 which Windows exposes to ordinary user processes).
 
-The app lives in the system tray. Right-click it for the quick menu, **Open** launches
-the configurator in your browser.
+Starting OpenMAD opens the configurator in your browser. After that the app
+lives in the system tray (on Windows 11 the icon may be behind the **^** arrow).
+Right-click it for the quick menu, **Open** brings the configurator back.
+Starting it again while it is running just reopens the configurator. When it
+starts at sign-in it stays quietly in the tray.
+
+### "Windows protected your PC" / Defender says it is a Trojan
+
+OpenMAD is not signed with a paid code-signing certificate, and it is built with
+PyInstaller, so SmartScreen may warn about an unrecognised app and Defender's
+machine-learning detection has flagged some builds as `Trojan:Win32/Wacatac.B!ml`.
+The `!ml` suffix means a heuristic guess, not a match against known malware. It
+is a well-known false positive for PyInstaller apps.
+
+You do not have to take that on trust:
+
+- The source is all here, and every release is built from it by GitHub Actions
+  ([release.yml](.github/workflows/release.yml)), never on someone's PC.
+- Each installer carries a signed build-provenance attestation. With the
+  [GitHub CLI](https://cli.github.com/) you can check that the file you
+  downloaded is exactly what that workflow built from this repository:
+
+  ```
+  gh attestation verify OpenMAD-Setup-x.y.z.exe -R acciaw/OpenMAD
+  ```
+
+If Defender has quarantined it, restore it from *Windows Security > Virus &
+threat protection > Protection history*, or build it yourself (see
+[Building from source](#building-from-source)).
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Home page with the detected keyboard](docs/screenshots/home.png) | ![Key bindings](docs/screenshots/keys.png) |
+| ![Per-key lighting](docs/screenshots/lighting.png) | ![Actuation and rapid trigger](docs/screenshots/performance.png) |
+| ![Advanced keys](docs/screenshots/advanced.png) | ![Profiles that follow the app in focus](docs/screenshots/apptrigger.png) |
 
 ## What it does
 
@@ -230,9 +265,13 @@ Confirmed on hardware, reading and writing:
 | Board | USB | Matrix |
 | --- | --- | --- |
 | MAD68 HE RGB | `0x373B:0x1058` | 5 × 15, 68 keys |
+| MAD68 HE Limited | `0x373B:0x105C` | 5 × 15 |
+| MAD68 R | `0x373B:0x10A7` | 5 × 15, 68 keys |
 | MAD60 HE | `0x373B:0x1053` | 5 × 14, 61 keys |
+| MAD60 HE RGB | `0x373B:0x1054` | 5 × 14, 61 keys |
+| MAD60 HE RGB (ISO) | `0x373B:0x1202` | 5 × 14 |
 
-The `DuckBread` controller backs 25 boards in the same family — see
+The `DuckBread` controller backs 54 boards in the same family — see
 [`src/mad68/devices.py`](src/mad68/devices.py) for the full list, taken from
 the vendor's own registry. They share the packet layouts, vendor sub-commands
 and flash semantics; only the matrix geometry differs, and the driver reads
@@ -242,7 +281,8 @@ A board that is not on the confirmed list opens **read-only**. It can be
 inspected, diagnosed and reported on safely, but nothing can write to it until
 its firmware reports a protocol version this driver was built against *and*
 someone has actually run it on that model. Sending a board report from Other
-Settings is what moves a board onto the list.
+Settings is what moves a board onto the list. A Madlions keyboard that is not
+in the registry at all is still detected, and opens read-only the same way.
 
 Take a backup first.
 
