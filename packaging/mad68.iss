@@ -36,6 +36,13 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\{#AppExe}
+; The privacy policy, shown as a page before the task choices -- so that the
+; "Check for updates automatically" box, the only thing that contacts a server
+; on its own, is a choice made knowing what it sends. SignPath Foundation's
+; signing terms require the policy to be shown at install time. Silent
+; installs (the in-app updater) skip the page, as they skip every page.
+; Plain ASCII on purpose: Inno reads a .txt-style file without a BOM as ANSI.
+InfoBeforeFile=..\PRIVACY.md
 ; In-app updating runs this installer with /SILENT while OpenMAD is still
 ; shutting down. Windows will not overwrite a running executable, so let the
 ; Restart Manager close any instance still holding it rather than failing the

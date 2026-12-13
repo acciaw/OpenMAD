@@ -2,7 +2,7 @@
 
 [![Logo](assets/logo.png)](https://openmad.accw.dev)
 
-[![Static Badge](https://img.shields.io/badge/License-GNU%20GPLv3-green)](https://creativecommons.org/licenses/by-sa/4.0/?ref=chooser-v1)
+[![Static Badge](https://img.shields.io/badge/License-GNU%20GPLv3-green)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Platforms](https://img.shields.io/badge/Platform-Windows-lightgrey)]()
 
@@ -230,17 +230,14 @@ like no update at all.
 | `dev/` | development only, gitignored — test harness and hardware probes |
 | `packaging/` | PyInstaller spec and Inno Setup script |
 | `assets/` | logo and icon (see `assets/README.md`) |
-| `research/` | protocol notes and the deobfuscation tool (tracked); the
-deobfuscated vendor bundle itself (gitignored) |
-| `profiles/` | profile JSON |
+| `research/` | local only, gitignored — protocol notes, the deobfuscation tool and the deobfuscated vendor bundle |
+| `profiles/` | local only, gitignored — profile JSON when running from source |
 
-`research/notes/protocol.md` and `research/deobfuscate.js` are original work and
-stay tracked. The deobfuscated copy of the vendor's own JavaScript that
-`protocol.md` was written from — `research/beautified/`, `research/clear/`,
-`research/webapp/`, `research/strings/` — is gitignored: it is a reproduction
-of someone else's copyrighted source, not needed to build or run anything, and
-regenerable by running `research/deobfuscate.js` against a fresh download of
-the vendor's bundle if you need to re-derive something.
+Nothing under `research/` is in the repository. Most of it is the
+deobfuscated copy of the vendor's own JavaScript — a reproduction of someone
+else's copyrighted source — and the notes and tool that were written from it
+live beside it. None of it is needed to build or run anything; what the driver
+learned from it is in `src/mad68/`.
 
 ### Development checks
 
@@ -332,3 +329,32 @@ engineering task, not a settings change: recheck the packet layouts in
 `research/notes/protocol.md` against the new firmware, confirm each change on
 hardware the way the rest of this project's findings were confirmed, and update
 `KNOWN_PROTOCOL_VERSION` only once that is done.
+
+---
+
+## Privacy
+
+OpenMAD has no accounts, no telemetry and no analytics. The only thing it sends
+on its own is an update check to GitHub, which you can turn off during setup or
+in Settings. Everything else stays on your PC. The details are in
+[PRIVACY.md](PRIVACY.md), which the installer also shows before you choose its
+options.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/).
+
+What is signed: `OpenMAD.exe` and the `OpenMAD-Setup-x.y.z.exe` installer of
+each release on the [releases page](https://github.com/Acciaw/OpenMAD/releases).
+Both are built by the [release workflow](.github/workflows/release.yml) on
+GitHub-hosted runners, from the source in this repository. Nothing built
+anywhere else is signed, and every signing request is approved by hand.
+Releases up to and including 1.2.0 are not signed.
+
+Team roles:
+
+- Committers and reviewers: [Acciaw](https://github.com/Acciaw)
+- Approvers: [Acciaw](https://github.com/Acciaw)
+
+Privacy policy: [PRIVACY.md](PRIVACY.md)
