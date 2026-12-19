@@ -50,7 +50,7 @@ You do not have to take that on trust:
   downloaded is exactly what that workflow built from this repository:
 
   ```
-  gh attestation verify OpenMAD-Setup-x.y.z.exe -R acciaw/OpenMAD
+  gh attestation verify OpenMAD-Setup-x.y.z.exe -R axiren/OpenMAD
   ```
 
 If Defender has quarantined it, restore it from *Windows Security > Virus &
@@ -202,7 +202,7 @@ is nothing to keep in sync.
 [app]
 name = OpenMAD
 version = 1.0.0
-repo = Acciaw/OpenMAD
+repo = axiren/OpenMAD
 ```
 
 To cut a release: bump `version`, rebuild both artifacts, then tag the commit
@@ -346,7 +346,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/),
 certificate by [SignPath Foundation](https://signpath.org/).
 
 What is signed: `OpenMAD.exe` and the `OpenMAD-Setup-x.y.z.exe` installer of
-each release on the [releases page](https://github.com/Acciaw/OpenMAD/releases).
+each release on the [releases page](https://github.com/axiren/OpenMAD/releases).
 Both are built by the [release workflow](.github/workflows/release.yml) on
 GitHub-hosted runners, from the source in this repository. Nothing built
 anywhere else is signed, and every signing request is approved by hand.
@@ -354,7 +354,7 @@ Releases published before SignPath approved the project are not signed.
 
 Team roles:
 
-- Committers and reviewers: [Acciaw](https://github.com/Acciaw)
-- Approvers: [Acciaw](https://github.com/Acciaw)
+- Committers and reviewers: [Axiren](https://github.com/axiren)
+- Approvers: [Axiren](https://github.com/axiren)
 
 Privacy policy: [PRIVACY.md](PRIVACY.md)

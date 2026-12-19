@@ -11,7 +11,7 @@
 # binary to this repository, this commit and this workflow run. Anyone can
 # check a download before running it:
 #
-#     gh attestation verify OpenMAD-Setup-1.2.3.exe -R acciaw/OpenMAD
+#     gh attestation verify OpenMAD-Setup-1.2.3.exe -R axiren/OpenMAD
 #
 # That is the guarantee worth having for a file an auto-updater downloads and
 # executes unattended. Note that a tag created here is NOT signed -- see the

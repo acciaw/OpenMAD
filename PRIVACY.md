@@ -20,7 +20,7 @@ your keyboard over USB and keeps everything else on your PC.
 1. Update check (on by default, can be turned off). A few seconds
    after OpenMAD starts, and when you open the configurator, it
    asks GitHub for the latest release:
-   https://api.github.com/repos/Acciaw/OpenMAD/releases/latest
+   https://api.github.com/repos/axiren/OpenMAD/releases/latest
    The request carries no information about you, your keyboard or
    your settings. Like any web request, it reveals your IP address
    to GitHub, whose privacy statement applies:
@@ -40,4 +40,4 @@ your keyboard over USB and keeps everything else on your PC.
 
 Nothing else is sent anywhere.
 
-Questions: https://github.com/Acciaw/OpenMAD/issues
+Questions: https://github.com/axiren/OpenMAD/issues

@@ -7,6 +7,11 @@ first time it starts after an update. The same text becomes the GitHub release
 notes. Write entries for the people using the app, newest version first, as
 `## <version> - <date>` followed by `### <section>` headings and `- ` bullets.
 
+## 1.2.2 - 2026-12-19
+
+### Changes
+- The developer now goes by **Axiren** (previously Acciaw). OpenMAD's home is now github.com/axiren/OpenMAD, and updates are checked there.
+
 ## 1.2.1 - 2026-12-13
 
 ### Fixes
